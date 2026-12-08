@@ -1,0 +1,15 @@
+# Mobile Action-RPG Studio Project (Godot 4.7.2)
+
+> Master AI Context & Production Documentation for a 100% Pure Offline Singleplayer Mobile Action-RPG built on Godot 4.7.2 (GDScript 2.0).
+
+## Single-Shot Full Context (Dành cho AI đọc toàn bộ trong 1 lần)
+- [Full Merged AI Context](docs/AI_FULL_CONTEXT.md): Tệp tổng hợp tự động chứa 100% toàn bộ 7 tài liệu kiến trúc bên dưới.
+
+## Production Documentation Suite (Tài liệu gốc phân tách theo chuyên môn)
+- [01. System Laws & Guardrails](docs/01_SYSTEM_LAWS_AND_GUARDRAILS.md): Luật thép kỹ thuật, các lệnh cấm tuyệt đối, quy tắc đặt tên chuẩn Studio AAA và chốt chặn lỗi Godot 4.7.2.
+- [02. Engine Kernel & Lifecycle](docs/02_ENGINE_KERNEL_AND_LIFECYCLE.md): Kiến trúc GameInstance, cơ chế nạp 100% tài nguyên vào RAM lúc khởi động, và vòng đời Android/iOS (Suspend vs Graceful Shutdown).
+- [03. Memory Pools & Persistence](docs/03_MEMORY_POOLS_AND_PERSISTENCE.md): Phân loại 4 bể đối tượng chuyên biệt (Actor, VFX, Audio, UI), hệ thống Save cục bộ chuẩn LevelDB (WAL CRC32 + ZSTD) và cấu trúc thư mục user://.
+- [04. LiveOps CDN & Localization](docs/04_LIVEOPS_CDN_AND_LOCALIZATION.md): Hệ thống Hot-Update Fail-Safe (Cloudflare Pages + GitHub Pages), cấu hình URL tách biệt, quy trình Excel -> JSON và đa ngôn ngữ 2 tầng (.po + .bbcode).
+- [05. World Culling & 60Hz Combat](docs/05_WORLD_CULLING_AND_60HZ_COMBAT.md): Bản chất Spatial Culling Grid (Chunk 32x32m chỉ là vùng lọc hiển thị, không phải map .tscn), WorldState thống nhất và vòng lặp chiến đấu 60Hz (Input Buffer + Hit-Stop).
+- [06. Shaders, VFX & Mobile UI](docs/06_SHADERS_VFX_AND_MOBILE_UI.md): Tối ưu GPU Mobile, PSO Shader Pre-warming, 3 Shaders cốt lõi và thiết kế giao diện HUD/Settings chuẩn Mobile 2026-2027.
+- [07. Project Structure & Build Pipeline](docs/07_PROJECT_STRUCTURE_AND_BUILD_PIPELINE.md): Cây thư mục chuẩn res://, tệp project.godot, lộ trình sinh code từng bước và quy trình kiểm thử.
