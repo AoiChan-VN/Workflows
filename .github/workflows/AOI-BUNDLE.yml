@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, master ]
     paths:
-      - 'docs/*.md'
+      - 'docs/**/*.md'
       - '!docs/AOI_CONTEXT.md'
 
 permissions:
@@ -17,12 +17,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Concatenate all 8 production docs into AOI_CONTEXT.md
+      - name: Concatenate Engine TDD and Gameplay GDD into AOI_CONTEXT.md
         run: |
-          echo "# FULL AI MASTER CONTEXT (AUTO-GENERATED AAA TDD)" > docs/AOI_CONTEXT.md
-          echo "Generated automatically from docs/01..08. Do not edit directly." >> docs/AOI_CONTEXT.md
+          echo "# MASTER CONTEXT (TDD + GDD)" > docs/AOI_CONTEXT.md
+          echo "Generated automatically from docs/engine/ and docs/gameplay/. Do not edit directly." >> docs/AOI_CONTEXT.md
           echo "" >> docs/AOI_CONTEXT.md
-          for f in docs/0*.md; do
+          for f in docs/engine/*.md docs/gameplay/*.md; do
             echo "================================================================================" >> docs/AOI_CONTEXT.md
             cat "$f" >> docs/AOI_CONTEXT.md
             echo "" >> docs/AOI_CONTEXT.md
@@ -33,8 +33,9 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@https://github.com"
           git config --local user.name "github-actions[bot]"
-          git add docs/AOI_CONTEXT.md
+          git add docs/AI_FULL_CONTEXT.md
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore(docs): auto-update AOI_CONTEXT.md" && git push)
+
 
       # Tự động dọn dẹp Workflows Runs 【 5 Runs 】
       - name: ♻️𝐎𝐋𝐃 𝐖𝐎𝐑𝐊𝐅𝐋𝐎𝐖𝐒
