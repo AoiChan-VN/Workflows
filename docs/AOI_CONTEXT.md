@@ -469,77 +469,65 @@ Trò chơi tách biệt **Tần số Mô phỏng Logic (`60Hz` cố định)** k
 
 
 ================================================================================
-# 06. SHADERS, VFX & MOBILE UI/UX ARCHITECTURE
-**DOCUMENT ID:** `DOC-06` | **MODULE PATHS:** `res://content/shaders/`, `source/engine/rendering/`, `source/gameplay/interface/` | **DEPENDENCIES:** `DOC-01`, `DOC-02`, `DOC-03`
+# 06. 3-TIER SMART CULLING, MULTIMESH & MOBILE SHADERS
+**DOCUMENT ID:** `DOC-06` | **MODULE PATHS:** `res://source/engine/spatial/`, `source/engine/rendering/`, `content/shaders/` | **DEPENDENCIES:** `DOC-01`, `DOC-02`
 
-> **MỤC TIÊU KIẾN TRÚC:** Tối ưu hóa tối đa hiệu năng đồ họa cho chip GPU di động (Adreno, Mali, Apple GPU) thông qua kỹ thuật biên dịch trước Shader (`PSOPrewarmer`), các thuật toán Shader siêu nhẹ không tốn băng thông bộ nhớ, kết hợp hệ thống giao diện người dùng (UI/UX/HUD) chuẩn mực thiết kế game hành động Mobile hiện đại (2026–2027).
-
----
-
-## 1. HỆ THỐNG BIÊN DỊCH TRƯỚC SHADER (`PSOPrewarmer` — `res://source/engine/rendering/pso_prewarmer.gd`)
-
-* **Vấn Đề Trên Mobile:** Khi một Shader xuất hiện lần đầu tiên trong trận đấu (ví dụ hiệu ứng nổ kỹ năng tối thượng), trình điều khiển đồ họa (Vulkan/GLES3) phải dừng luồng render từ `100ms` đến `300ms` để biên dịch mã nguồn Shader sang mã máy GPU, gây ra hiện tượng khựng khung hình (Shader Compilation Stutter).
-* **Giải Pháp Chuẩn AAA (`PSOPrewarmer`):**
-  1. Tại **Giai đoạn 5 của chuỗi Boot** (`BootScreen`), `PSOPrewarmer` nhận danh sách toàn bộ `Material` chứa `.gdshader` của nhân vật, quái vật, cây cối, mặt nước và toàn bộ hiệu ứng VFX.
-  2. Khởi tạo tạm một cụm `QuadMesh` đặt tại tọa độ ngoài tầm nhìn camera (`Vector3(0.0, -500.0, 0.0)`), gán lần lượt từng `Material` lên các Mesh này.
-  3. Chờ đúng **2 khung hình render (`await get_tree().process_frame` x2)** để ép GPU Driver biên dịch 100% Pipeline State Objects (PSO) vào bộ nhớ đệm đồ họa.
-  4. Xóa cụm `QuadMesh` tạm ngay lập tức. Từ giây phút vào game, mọi chiêu thức đều đạt tốc độ khung hình mượt mà tuyệt đối ngay lần tung chiêu đầu tiên.
+> **CHỈ THỊ KỸ THUẬT CHO AI:** Tài liệu này quy định kiến trúc tối ưu hóa kết xuất (Rendering Optimization) cho GPU Mobile (Adreno, Mali, Apple GPU). Mọi thực thể, địa hình, thực vật và hiệu ứng phải vận hành qua **Hệ Thống Ẩn/Hiện Thông Minh 3 Tầng (3-Tier Culling)** để không bao giờ lãng phí sức mạnh GPU/CPU vẽ các vật thể nằm sau lưng Camera hoặc bị che khuất sau núi/tường, kết hợp **Quản Lý MultiMesh Tự Động (GPU Instancing)** và **Biên Dịch Trước Shader (`PSOPrewarmer`)**.
 
 ---
 
-## 2. ĐẶC TẢ 3 SHADERS CỐT LÕI TỐI ƯU MOBILE (`res://content/shaders/`)
+## 1. HỆ THỐNG ẨN/HIỆN THÔNG MINH 3 TẦNG (3-TIER SMART CULLING)
 
-Mọi Shader trong dự án đều khai báo `render_mode cull_back, diffuse_toon, specular_toon;` (hoặc `unshaded` cho VFX) và tuyệt đối không dùng các kỹ thuật nặng trên Mobile như Screen-Space Reflection (SSR), Subsurface Scattering hay Volumetric Fog.
+Để tối đa hóa tốc độ khung hình trên thiết bị di động, hệ thống kết hợp đồng thời 3 lớp lọc hiển thị từ thô đến tinh:
 
-### 2.1. `toon_mobile.gdshader` (Nhân Vật, Quái Vật & Trang Bị)
-* **Thuật toán:**
-  * Tính toán ánh sáng Cel-Shading 2 nấc sắc nét bằng hàm `smoothstep(0.45, 0.55, NdotL)` để tạo khối rõ ràng trên màn hình điện thoại nhỏ.
-  * Tích hợp hiệu ứng viền sáng **Rim Light** (`pow(1.0 - max(dot(NORMAL, VIEW), 0.0), 3.0)`) giúp nhân vật luôn nổi bật khỏi nền địa hình.
-  * Tích hợp biến `instance uniform float hit_flash : hint_range(0.0, 1.0) = 0.0;` cho phép từng thực thể nháy sáng trắng độc lập khi trúng đòn mà vẫn giữ nguyên khả năng gộp Draw Call (GPU Instancing/Batching).
+### 1.1. Tầng 1 — Lọc Bán Kính Lưới Tọa Độ (`SpatialCullingSubsystem` — Ô lưới `32.0m x 32.0m`)
+* **Bản Chất Chunk:** Ô lưới `32.0m x 32.0m` chỉ là vùng tọa độ ảo lọc Bật/Tắt hiển thị quanh Player, **tuyệt đối không phải là bản đồ `.tscn` chia nhỏ**.
+* **Giới Hạn Bán Kính Động (`Dynamic Max Render Distance`):**
+  * Giá trị tối thiểu: **`1` Chunk (`32m`)** dành cho thiết bị cấu hình yếu.
+  * Giá trị tối đa: Tự động tính theo bán kính thực tế của Vùng bản đồ hiện tại (`ceil(region_radius / 32.0)`), với **ngưỡng trần an toàn phần cứng tối đa là `16` Chunks (`512m` bán kính / hơn `1km` đường kính)** để không bao giờ gây tràn RAM (OOM) trên điện thoại.
+  * **HLOD Chân Trời (`Distant Landmark Proxy`):** Đối với các ngọn núi khổng lồ hoặc tháp cao nằm xa hơn `512m` (ngoài tầm của Chunk), sử dụng các mô hình siêu nhẹ (`HLOD` dưới 300 đa giác) luôn hiển thị ở đường chân trời để tạo cảm giác thế giới rộng vô tận mà không tốn RAM hay Draw Call.
+* **Đồng Bộ Sương Mù (`EnvironmentFX`):** Tự động điều chỉnh `Environment.fog_depth_end = float(active_chunks) * 32.0` để che phủ mượt mà ranh giới bật/tắt hiển thị.
 
-### 2.2. `vegetation_wind.gdshader` (Cây Cối & Thảm Cỏ `MultiMeshInstance3D`)
-* **Thuật toán:**
-  * Sử dụng tham số toàn cục `global uniform float wind_strength;` và `global uniform vec2 wind_direction;` được điều khiển tập trung bởi `EnvironmentFX`.
-  * Dịch chuyển đỉnh (`VERTEX`) ngay tại tầng **Vertex Shader** theo sóng hình sin kết hợp tọa độ thế giới của từng gốc cây:
-    `float sway = sin(TIME * 2.5 + NODE_POSITION_WORLD.x * 0.5 + NODE_POSITION_WORLD.z * 0.5) * wind_strength * (1.0 - UV.y);`
-  * Cho phép hiển thị hàng ngàn ngọn cỏ và tán cây đung đưa theo gió chỉ tiêu tốn **1 Draw Call duy nhất**, không sử dụng xương (Skeleton) hay vật lý.
+### 1.2. Tầng 2 — Tự Động Ẩn Vật Thể Nằm Sau Lưng Camera (`Frustum & Back-Camera Culling`)
+* Ngoài việc GPU C++ tự bỏ qua các đa giác ngoài khung nhìn, các cụm đối tượng động, Props và Quái vật đều gắn **`VisibleOnScreenNotifier3D`** (kèm hộp bao `AABB` chuẩn xác).
+* **Khi vật thể trượt ra sau lưng Camera hoặc ra khỏi mép màn hình (`screen_exited`):**
+  * Tắt ngay cập nhật hoạt ảnh xương (`AnimationTree.active = false`).
+  * Hạ tần suất cập nhật AI từ `60Hz` xuống **`5Hz`** (chỉ tính toán vị trí di chuyển cơ bản).
+  * Tắt các hiệu ứng hạt phụ trợ trên người thực thể đó.
+* **Khi vật thể quay lại khung hình (`screen_entered`):** Khôi phục ngay lập tức `AnimationTree.active = true` và AI `60Hz` ở khung hình hiện tại.
 
-### 2.3. `stylized_water.gdshader` (Sông, Hồ & Bờ Biển)
-* **Thuật toán:**
-  * Cuộn 2 lớp kết cấu Normal Map theo 2 hướng chéo nhau (`TIME * vec2(0.03, 0.02)` và `TIME * vec2(-0.02, 0.03)`) để tạo bề mặt sóng lấp lánh.
-  * Sử dụng `DEPTH_TEXTURE` tính khoảng cách từ mặt nước xuống đáy để vẽ dải bọt trắng tự nhiên tại các đường bờ tiếp xúc với đá và đất liền.
+### 1.3. Tầng 3 — Tự Động Ẩn Vật Thể Bị Che Khuất Phía Trước (`Occlusion Culling`)
+* Kích hoạt `rendering/occlusion_culling/use_occlusion_culling = true` trong `project.godot`.
+* Lồng ghép các nút **`OccluderInstance3D`** (dùng hình khối đơn giản `BoxOccluder3D` / `PolygonOccluder3D`) bên trong các vách núi, tường thành, tòa nhà lớn.
+* Khi một ngôi làng, rương báu hoặc đàn quái nằm phía sau ngọn núi hoặc bức tường (dù đang ở ngay phía trước hướng nhìn của Camera), GPU tự động loại bỏ 100% lệnh vẽ (Draw Calls) của chúng.
 
 ---
 
-## 3. KIẾN TRÚC GIAO DIỆN MOBILE HIỆN ĐẠI 2026–2027 (`res://source/gameplay/interface/`)
+## 2. HỆ THỐNG QUẢN LÝ `MULTIMESH` TỰ ĐỘNG (`GPU INSTANCING`)
 
-Giao diện được thiết kế theo nguyên tắc **Edge-Anchored Minimalism** (Neo sát viền màn hình, tối đa hóa diện tích quan sát không gian 3D ở trung tâm, hỗ trợ tự động vùng khuyết màn hình tai thỏ/nốt ruồi qua `DisplayServer.get_display_safe_area()`).
+### 2.1. Rải Cảnh Quan & Địa Hình Tự Động (`ProceduralMultiMeshScatter`)
+* Thay vì đặt hàng ngàn nút `MeshInstance3D` riêng lẻ, toàn bộ cây cối, bụi cỏ, đá vụn, chi tiết địa hình lặp lại được gom vào các **`MultiMeshInstance3D`** phân theo từng ô lưới `32.0m x 32.0m`.
+* **Cơ Chế Sinh Tự Động Theo Quy Tắc:**
+  * Đọc dữ liệu bề mặt địa hình (độ cao `Y` và vector pháp tuyến `Normal`).
+  * Tự động phân bổ mật độ và loại vật thể: rải cỏ ở vùng đất bằng phẳng (`normal.y > 0.85`), rải đá vụn ở vách dốc (`normal.y <= 0.85`), tự động xoay ngẫu nhiên quanh trục `Y` và biến thiên kích thước (`0.8x` – `1.25x`).
+  * Cho phép hiển thị hàng ngàn vật thể chỉ với **1 Draw Call duy nhất** cho mỗi loại Mesh.
 
-### 3.1. Màn Hình Hệ Thống (`BootScreen` & `ShutdownScreen`)
-* **`boot_screen.tscn/.gd`:** Hiển thị logo trò chơi, thanh tiến trình mượt mà và dòng trạng thái chi tiết cho từng pha nạp vào RAM (`Kiểm tra cập nhật -> Nạp dữ liệu -> Biên dịch Shaders -> Khởi tạo bộ nhớ thế giới`).
-* **`shutdown_screen.tscn/.gd`:** Lớp phủ bán trong suốt chặn 100% thao tác cảm ứng (`mouse_filter = MOUSE_FILTER_STOP`) kèm biểu tượng xoay và thanh tiến trình 4 bước khi người chơi nhấn Thoát Game, đảm bảo người chơi không tắt ngang ứng dụng trong lúc đang nén và lưu file save.
+### 2.2. Quản Lý Đàn Quái Vật Số Lượng Lớn Bằng `MultiMesh` (`SwarmMultiMeshController`)
+* **Phân Tầng Thực Thể Chiến Đấu:**
+  * **Quái tinh anh / Boss / Quái cận chiến gần Player (tối đa 25 con):** Sử dụng `CombatActor` từ `ActorPool` với Skeleton và Hitbox đầy đủ.
+  * **Bầy sinh vật / Đàn quái số lượng lớn (50 – 200 con):** Sử dụng `MultiMeshInstance3D` kết hợp kỹ thuật **Vertex Animation Texture (VAT)** trong Shader. Toàn bộ chuyển động chạy, gầm, vung vuốt của hàng trăm con quái được tính toán trực tiếp trên GPU thông qua `instance_custom` data (`frame_offset`, `anim_state`), chỉ tốn **1 Draw Call duy nhất** trên toàn màn hình.
 
-### 3.2. Giao Diện Chiến Đấu (`combat_hud.tscn/.gd` & `touch_rig.gd`)
-* **Cụm Thông Tin Trên Trái:** Thanh HP và Thể lực thiết kế dạng thanh mảnh hiện đại (Slender Bar), tự động rung nhẹ khi chịu sát thương lớn, đi kèm hàng biểu tượng trạng thái (Buff/Debuff).
-* **Cụm Điều Hướng Trên Phải:** Minimap hình tròn gọn nhẹ xoay theo hướng Camera, bên cạnh là dãy nút truy cập nhanh (Túi đồ, Nhiệm vụ, Cài đặt, Cổng Wiki Web).
-* **Hệ Thống Cảm Ứng `TouchRig` (`touch_rig.gd`):**
-  * **Nửa trái màn hình (Vùng di chuyển):** **Dynamic Floating Joystick** — chạm bất kỳ điểm nào ở nửa trái sẽ đặt tâm Joystick ngay tại điểm chạm đầu tiên, giúp ngón cái trái luôn ở tư thế thoải mái nhất.
-  * **Nửa phải màn hình (Vùng chiến đấu & Camera):**
-    * Cụm nút hành động bố trí theo **đường cung công thái học của ngón cái phải**: Nút Đánh thường kích thước lớn ở góc dưới cùng; 3 nút Kỹ năng chủ động và 1 nút Né/Lướt xếp hình cánh cung bao quanh.
-    * Toàn bộ vùng trống phía trên cụm nút kỹ năng đóng vai trò bàn rê cảm ứng đa điểm để vuốt xoay góc nhìn `ActionCamera` mượt mà ngay cả khi đang giữ nút đánh.
+---
 
-### 3.3. Bảng Cài Đặt Đa Tầng (`settings_panel.tscn/.gd`)
-Chia làm **3 Tab rõ ràng**, lưu trực tiếp vào `UserSettings` (`user://config/preferences.cfg`):
-1. **Tab Đồ Họa (Graphics):**
-   * **Cấu hình nhanh (Presets):** *Tiết kiệm pin (30 FPS) / Cân bằng / Mượt (60 FPS) / Cực đại*.
-   * **Khoảng cách tải hiển thị thế giới (`Chunk Render Distance`):** Thanh trượt từ `2` đến `8` Chunks (hiển thị trực quan bán kính từ `64m` đến `256m` và mức tiêu thụ GPU ước tính). Khi kéo thanh trượt, phát tín hiệu `GameplayEvents.render_distance_changed` để `WorldCullingGrid` và sương mù cập nhật ngay lập tức.
-   * **Độ phân giải 3D (`Render Scale`):** Thanh trượt từ `60%` đến `100%` (`Viewport.SCALING_3D_MODE_BILINEAR`).
-   * **Chất lượng Bóng đổ & Hiệu ứng:** Tắt / Thấp / Cao.
-2. **Tab Âm Thanh (Audio):**
-   * Thanh trượt độc lập cho Âm lượng Tổng (Master), Nhạc nền (BGM), Hiệu ứng âm thanh (SFX).
-3. **Tab Điều Khiển (Controls):**
-   * Thanh trượt Độ nhạy xoay Camera (`0.5x` đến `2.0x`).
-   * Công tắc Bật/Tắt Tự động khóa mục tiêu gần nhất (`Auto Lock-on`).
+## 3. BIÊN DỊCH TRƯỚC SHADER (`PSOPrewarmer`) & 3 SHADERS MOBILE
+
+### 3.1. `PSOPrewarmer` (`res://source/engine/rendering/pso_prewarmer.gd`)
+* Tại màn hình khởi động (`BootScreen`), khởi tạo tạm các `QuadMesh` ẩn ngoài tầm nhìn (`Vector3(0.0, -500.0, 0.0)`), gán toàn bộ `Material` chứa `.gdshader` lên và render qua **2 khung hình** để ép GPU Driver biên dịch sẵn 100% mã máy Shader, loại bỏ hoàn toàn hiện tượng giật khung hình khi xuất chiêu lần đầu.
+
+### 3.2. Đặc Tả 3 Shaders Cốt Lõi (`res://content/shaders/`)
+1. **`toon_mobile.gdshader`:** Cel-shading 2 nấc (`smoothstep`) + Rim Light + `instance uniform float hit_flash : hint_range(0.0, 1.0) = 0.0;` để nháy trắng từng thực thể khi trúng đòn mà không phá vỡ GPU Batching.
+2. **`vegetation_wind.gdshader`:** Dịch chuyển đỉnh lá cây/cỏ ngay tại Vertex Shader bằng sóng `sin` kết hợp tham số toàn cục `global uniform float wind_strength;` và `global uniform vec2 wind_direction;`.
+3. **`stylized_water.gdshader`:** Cuộn 2 lớp Normal Map chéo hướng kết hợp `DEPTH_TEXTURE` để tự động tạo dải bọt trắng tại mép bờ tiếp xúc với đá và địa hình, tuyệt đối không dùng SSR nặng máy.
 
 
 ================================================================================
