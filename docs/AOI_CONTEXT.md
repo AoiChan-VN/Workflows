@@ -1244,6 +1244,41 @@ void fragment() {
 }
 ```
 
+---
+
+## 5. HỆ THỐNG GÓI SHADER CỘNG ĐỒNG (`ShaderPackSubsystem`)
+
+### 5.1. Cấu Trúc Thư Mục `user://shader_packs/` (Hỗ Trợ Song Song Folder & `.zip`)
+Người chơi có thể tải các gói Shader (`.zip`) từ cổng Wiki của trò chơi hoặc tạo trực tiếp thư mục giải nén trong `user://shader_packs/` để tùy biến đồ họa từ siêu nhẹ đến siêu thực:
+
+```text
+user://shader_packs/
+├── active_pack.cfg                              (Lưu tên gói đang kích hoạt, mặc định: "default")
+├── ultra_lite_potato/                           (Hỗ trợ đọc trực tiếp thư mục chưa nén)
+│   ├── pack.json                                (Tên gói, tác giả, phiên bản, mức yêu cầu phần cứng)
+│   ├── shaders/                                 (Chỉ nhận các tệp .gdshader nằm trong Whitelist)
+│   └── textures/                                (Chỉ nhận ảnh phụ trợ .png, .jpg, .webp)
+└── anime_cinematic.zip                          (Hỗ trợ đọc trực tiếp tệp .zip qua ZIPReader)
+```
+
+### 5.2. Quy Tắc Kiểm Duyệt An Toàn (`Whitelist & Security Guard`)
+1. **Danh Sách Shader Được Phép Ghi Đè (7 Slots):**
+   * `character_toon.gdshader` (Nhân vật, quái vật, trang bị)
+   * `environment_terrain.gdshader` (Địa hình, đá, kiến trúc)
+   * `vegetation_wind.gdshader` (Cây cối, thảm cỏ)
+   * `stylized_water.gdshader` (Mặt nước, sông hồ)
+   * `sky_atmosphere.gdshader` (Bầu trời, mây, ánh sáng môi trường)
+   * `vfx_particles.gdshader` (Hiệu ứng kỹ năng, hạt ánh sáng)
+   * `post_process.gdshader` (Màu sắc tổng thể, Bloom nhẹ, Tone Mapping)
+2. **Nghiêm Cấm Tuyệt Đối:** Từ chối ngay lập tức mọi gói chứa tệp mã thực thi hoặc kịch bản (`.gd`, `.cs`, `.pck`, `.so`, `.dll`, `.exe`, `.sh`) hoặc thiếu `pack.json`.
+
+### 5.3. Thiết Kế Trải Nghiệm Bảng Quản Lý (`ShaderPackModal` Trong `SettingsView`)
+* **Chống Bấm Nhầm (2 Bước: Chọn Xem -> Bấm Kích Hoạt):**
+  * Chạm vào một gói trong danh sách chỉ hiển thị thông tin tóm tắt ở khung bên phải, **không tự động nạp**. Người chơi phải bấm nút **`Kích Hoạt (Apply)`** thì hệ thống mới tiến hành biên dịch và áp dụng.
+* **Đánh Dấu Trạng Thái Gọn Nhẹ:**
+  * **Hợp lệ:** Hiển thị bình thường, sáng nút `Kích Hoạt`.
+  * **Lỗi cấu trúc / Chứa tệp cấm / Sai biên dịch:** **Tô đỏ tên gói + gắn biểu tượng `!`** trong danh sách, vô hiệu hóa nút `Kích Hoạt`. Khi người chơi chạm hoặc trỏ vào gói đó, chỉ hiển thị thông báo ngắn gọn (*"Gói không hợp lệ hoặc lỗi biên dịch Shader"*), tự động giữ nguyên/khôi phục gói mặc định của game để đảm bảo không bao giờ crash.
+
 
 ================================================================================
 # TDD-04: FAIL-SAFE LIVEOPS CDN & 2-TIER DATA LOCALIZATION PIPELINE
