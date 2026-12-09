@@ -137,7 +137,7 @@ static func shutdown_all_subsystems() -> void:
 res://
 ├── llms.txt                                     [Chỉ mục gốc cho AI]
 ├── project.godot                                [Duy nhất 1 Autoload: GameEngine]
-├── .github/workflows/build-ai-context.yml       [Auto-bundle docs -> AI_FULL_CONTEXT.md]
+├── .github/workflows/auto-context.yml       [Auto-bundle docs -> AOI_CONTEXT.md]
 │
 ├── docs/                                        [Tài liệu TDD (engine/) & GDD (gameplay/)]
 │   ├── 00_ARCHITECTURE_STANDARDS_AND_TREE.md    (Chuẩn mực gốc, Contracts & Project Tree)
