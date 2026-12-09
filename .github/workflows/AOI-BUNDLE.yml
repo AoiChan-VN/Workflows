@@ -33,7 +33,7 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@https://github.com"
           git config --local user.name "github-actions[bot]"
-          git add docs/AI_FULL_CONTEXT.md
+          git add docs/AOI_CONTEXT.md
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore(docs): auto-update AOI_CONTEXT.md" && git push)
 
 
