@@ -1,16 +1,19 @@
 # Mobile Action-RPG Studio Project (Godot 4.7.2)
 
-> Master AI Context & AAA Production Technical Design Documents (TDD) for a 100% Pure Offline Singleplayer Mobile Action-RPG built on Godot 4.7.2 (GDScript 2.0).
+> Master AI Context & AAA Production Documentation Suite (TDD + GDD) for a 100% Pure Offline Singleplayer Mobile Action-RPG built on Godot 4.7.2 (GDScript 2.0).
 
 ## Single-Shot Full Context (Dành cho AI đọc toàn bộ 8 tài liệu trong 1 lần)
-- [Full Merged AI Context](docs/AI_CONTEXT.md): Tệp tổng hợp tự động chứa 100% toàn bộ 8 tài liệu kiến trúc bên dưới.
+- [Full Merged AI Context](docs/AOI_CONTEXT.md): Tệp tổng hợp tự động chứa 100% toàn bộ tài liệu TDD (Engine) & GDD (Gameplay) bên dưới.
 
-## Production Documentation Suite (Bộ 8 Tài Liệu Chuẩn Studio AAA)
-- [01. Core Engine & Subsystems](docs/01_CORE_ENGINE_AND_SUBSYSTEMS.md): Kiến trúc 1 Autoload duy nhất (GameEngine), EngineSubsystem tái sử dụng, Decoupled 60Hz Physics / 60-90-120Hz Render, Vòng đời Android/iOS (Suspend vs Graceful Shutdown) và Chốt chặn Godot 4.7.2.
-- [02. Memory Architecture & Pools](docs/02_MEMORY_ARCHITECTURE_AND_POOLS.md): Kiến trúc 2 Tầng Bộ Nhớ chống tràn RAM máy 4GB (Resident Memory vs Region Streaming) và 4 Bể Đối Tượng Chuyên Biệt (ActorPool, VFXPool, AudioPool, FloatingUIPool).
-- [03. Local LevelDB Persistence](docs/03_LOCAL_LEVELDB_PERSISTENCE.md): Hệ thống lưu trữ cục bộ chuẩn LevelDB (BinaryWalStorage: MemTable + WAL CRC32 + ZSTD Atomic Rename), SaveRepository và quy hoạch thư mục user://.
-- [04. LiveOps CDN & Localization](docs/04_LIVEOPS_CDN_AND_LOCALIZATION.md): Hạ tầng Hot-Update Fail-Safe & Zero-Coupling (Cloudflare Pages + GitHub Pages), Rolling Single .pck AES-256, Pipeline Excel -> JSON và Đa ngôn ngữ 2 tầng (.po + .bbcode).
-- [05. GameLoop & Data-Driven Combat](docs/05_GAMELOOP_AND_DATA_DRIVEN_COMBAT.md): Luồng Master GameLoop, Hệ thống chiến đấu hướng dữ liệu (Combo Graph không code chết, Block/Parry, I-Frames, Input Buffer 150ms, Hit-Stop, Status Effects) và Enemy AI FSM.
-- [06. World Culling, MultiMesh & Shaders](docs/06_WORLD_CULLING_MULTIMESH_AND_SHADERS.md): WorldState thống nhất, Culling 3 tầng (Spatial Grid 32x32m + Frustum sau lưng Camera + Occlusion sau núi/tường), Quản lý MultiMesh tự động, HLOD chân trời, PSOPrewarmer và 3 Shaders Mobile.
-- [07. Mobile UI/UX, Inventory & Full Settings](docs/07_MOBILE_UI_UX_AND_FULL_SETTINGS.md): Giao diện Mobile 2026-2027, Balo 3-Tab chuẩn PUBG Mobile, Smart Directional Auto Lock-on (%) và Full Bộ Settings chuẩn Genshin Impact + PUBG Mobile.
-- [08. Project Structure & Build Pipeline](docs/08_PROJECT_STRUCTURE_AND_BUILD_PIPELINE.md): Cây thư mục đầy đủ res://, tệp project.godot, Lộ trình sinh code 7 Milestones và Danh sách kiểm thử QA.
+## Bộ A: Engine Technical Design Documents (`docs/engine/` — Hạ tầng tái sử dụng 100%)
+- [TDD-01. Core Engine & Subsystems](docs/engine/01_KERNEL_AND_SUBSYSTEMS.md): Kiến trúc 1 Autoload duy nhất (GameEngine), EngineSubsystem tái sử dụng, Decoupled 60Hz Physics / 60-90-120Hz Render, Mobile Lifecycle (Suspend vs Graceful Shutdown) & Chốt chặn Godot 4.7.2.
+- [TDD-02. Memory Pools & LevelDB Storage](docs/engine/02_MEMORY_POOLS_AND_LEVELDB.md): Kiến trúc 2 Tầng Bộ Nhớ chống OOM máy 4GB, 5 Bể Đối Tượng Chuyên Biệt, Hệ thống Save cục bộ chuẩn LevelDB (WAL CRC32 + ZSTD) & Quy hoạch user://.
+- [TDD-03. 3-Tier Culling, MultiMesh & Shaders](docs/engine/03_CULLING_MULTIMESH_AND_SHADERS.md): Culling 3 tầng (Spatial Grid + Frustum sau lưng Camera + Occlusion sau núi/tường), Altitude Culling khi bay, Quản lý MultiMesh tự động, PSOPrewarmer & 3 Shaders Mobile.
+- [TDD-04. LiveOps CDN & Data Pipeline](docs/engine/04_LIVEOPS_AND_DATA_PIPELINE.md): Hạ tầng Hot-Update Fail-Safe & Zero-Coupling (Cloudflare Pages + GitHub Pages), Rolling Single .pck AES-256, Pipeline Excel -> JSON & Đa ngôn ngữ 2 tầng (.po + .bbcode).
+
+## Bộ B: Gameplay Design Documents (`docs/gameplay/` — Lối chơi & Giao diện Action-RPG)
+- [GDD-01. Locomotion & Modular Flight](docs/gameplay/01_LOCOMOTION_AND_MODULAR_FLIGHT.md): Di chuyển tự do & Né đòn thực chiến, Kỹ năng Lướt/Lăn, Hệ thống Bay độc lập gắn mọi thực thể (Phi kiếm, Phi thuyền, Pháp khí, Thú cưỡi) & Điều khiển cảm biến Gyroscope.
+- [GDD-02. Data-Driven Combat, Species & AI](docs/gameplay/02_DATA_DRIVEN_COMBAT_AND_AI.md): Đồ thị Combo không code chết, Đỡ đòn/Phản đòn (Block/Parry), Trạng thái bất lợi toàn thân (Shader + VFX), Phân loài sinh vật (Mặt đất/Phi hành/Lưỡng cư/Phi vật thể) & Enemy AI FSM.
+- [GDD-03. Companions, Bloodline & Gear](docs/gameplay/03_COMPANION_BLOODLINE_AND_GEAR.md): Hệ thống Thú cưng tiến hóa Huyết mạch thành Linh sủng chiến đấu (không dùng NavMesh chống kẹt/nóng máy), Hệ thống Pháp khí, Trang bị 8 ô & Rơi đồ.
+- [GDD-04. Mobile UI/UX, Inventory & Full Settings](docs/gameplay/04_MOBILE_UI_HUD_AND_FULL_SETTINGS.md): Giao diện Mobile 2026-2027, Thanh HP Boss HUD vs NameTags chọn lọc, Bong bóng thoại nổi (Speech Bubble), Vòng tròn Biểu cảm (Radial Emote Wheel), Balo 3-Tab chuẩn PUBG Mobile, Directional Auto Lock-on (%) & Full Settings Genshin + PUBG.
+
