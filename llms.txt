@@ -1,0 +1,16 @@
+# Mobile Action-RPG Studio Project (Godot 4.7.2)
+
+> Master AI Context & AAA Production Technical Design Documents (TDD) for a 100% Pure Offline Singleplayer Mobile Action-RPG built on Godot 4.7.2 (GDScript 2.0).
+
+## Single-Shot Full Context (Dành cho AI đọc toàn bộ 8 tài liệu trong 1 lần)
+- [Full Merged AI Context](docs/AI_CONTEXT.md): Tệp tổng hợp tự động chứa 100% toàn bộ 8 tài liệu kiến trúc bên dưới.
+
+## Production Documentation Suite (Bộ 8 Tài Liệu Chuẩn Studio AAA)
+- [01. Core Engine & Subsystems](docs/01_CORE_ENGINE_AND_SUBSYSTEMS.md): Kiến trúc 1 Autoload duy nhất (GameEngine), EngineSubsystem tái sử dụng, Decoupled 60Hz Physics / 60-90-120Hz Render, Vòng đời Android/iOS (Suspend vs Graceful Shutdown) và Chốt chặn Godot 4.7.2.
+- [02. Memory Architecture & Pools](docs/02_MEMORY_ARCHITECTURE_AND_POOLS.md): Kiến trúc 2 Tầng Bộ Nhớ chống tràn RAM máy 4GB (Resident Memory vs Region Streaming) và 4 Bể Đối Tượng Chuyên Biệt (ActorPool, VFXPool, AudioPool, FloatingUIPool).
+- [03. Local LevelDB Persistence](docs/03_LOCAL_LEVELDB_PERSISTENCE.md): Hệ thống lưu trữ cục bộ chuẩn LevelDB (BinaryWalStorage: MemTable + WAL CRC32 + ZSTD Atomic Rename), SaveRepository và quy hoạch thư mục user://.
+- [04. LiveOps CDN & Localization](docs/04_LIVEOPS_CDN_AND_LOCALIZATION.md): Hạ tầng Hot-Update Fail-Safe & Zero-Coupling (Cloudflare Pages + GitHub Pages), Rolling Single .pck AES-256, Pipeline Excel -> JSON và Đa ngôn ngữ 2 tầng (.po + .bbcode).
+- [05. GameLoop & Data-Driven Combat](docs/05_GAMELOOP_AND_DATA_DRIVEN_COMBAT.md): Luồng Master GameLoop, Hệ thống chiến đấu hướng dữ liệu (Combo Graph không code chết, Block/Parry, I-Frames, Input Buffer 150ms, Hit-Stop, Status Effects) và Enemy AI FSM.
+- [06. World Culling, MultiMesh & Shaders](docs/06_WORLD_CULLING_MULTIMESH_AND_SHADERS.md): WorldState thống nhất, Culling 3 tầng (Spatial Grid 32x32m + Frustum sau lưng Camera + Occlusion sau núi/tường), Quản lý MultiMesh tự động, HLOD chân trời, PSOPrewarmer và 3 Shaders Mobile.
+- [07. Mobile UI/UX, Inventory & Full Settings](docs/07_MOBILE_UI_UX_AND_FULL_SETTINGS.md): Giao diện Mobile 2026-2027, Balo 3-Tab chuẩn PUBG Mobile, Smart Directional Auto Lock-on (%) và Full Bộ Settings chuẩn Genshin Impact + PUBG Mobile.
+- [08. Project Structure & Build Pipeline](docs/08_PROJECT_STRUCTURE_AND_BUILD_PIPELINE.md): Cây thư mục đầy đủ res://, tệp project.godot, Lộ trình sinh code 7 Milestones và Danh sách kiểm thử QA.
