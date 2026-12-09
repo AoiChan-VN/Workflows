@@ -112,3 +112,207 @@ Khi `res://source/main.tscn` chạy lên, `GameEngine` điều phối quá trìn
 * **Pha 6 (`80% -> 100%`) — Cấp Phát Tĩnh 5 Bể Đối Tượng Chuyên Biệt:**
   * Cấp phát theo từng mẻ (batch) mỗi khung hình để UI không bị đứng hình: `ActorPool`, `CompanionPool`, `VFXPool`, `AudioPool`, `FloatingUIPool`.
   * Sau khi đạt `100%`, gọi `GameEngine.finalize_subsystem_bindings()` và mở khóa giao diện người chơi.
+---
+
+## 4. TÁCH BIỆT TẦN SỐ MÔ PHỎNG & HIỂN THỊ (`DECOUPLED 60Hz PHYSICS / 60-90-120Hz RENDER`)
+
+1. **Nguyên Lý Vận Hành Chống Nóng Máy Mobile (Chuẩn Genshin Impact / ZZZ / PUBG Mobile):**
+   * **Vòng Lặp Vật Lý & Chiến Đấu (`Physics & Combat Tick`):** Luôn khóa cố định ở **`60Hz` (`16.67ms/tick`)** thông qua `Engine.physics_ticks_per_second = 60`. Việc giữ cố định 60Hz cho tính toán vật lý giúp kết quả kiểm tra va chạm Hitbox, cửa sổ Phản đòn (`Parry Window 0.15s`) và khung hình bất tử (`I-Frames`) chính xác 100% trên mọi thiết bị, đồng thời ngăn CPU quá nhiệt (Thermal Throttling) khi chơi lâu.
+   * **Tần Số Quét Hiển Thị (`Render FPS`):** Tách rời hoàn toàn khỏi Physics Tick. Người chơi có thể tùy chọn **`30 FPS` / `60 FPS` / `90 FPS` / `120 FPS`** trong `SettingsPanel`. Hệ thống kiểm tra tần số quét tối đa của màn hình (`DisplayServer.screen_get_refresh_rate()`) và tự động ẩn các mức FPS cao hơn giới hạn phần cứng của điện thoại.
+   * **Nội Suy Vật Lý (`Physics Interpolation`):** Kích hoạt `common/physics_interpolation=true` trong `project.godot` để bộ kết xuất tự động nội suy vị trí và góc xoay giữa các bước mô phỏng 60Hz lên màn hình 90Hz/120Hz mượt mà tuyệt đối mà không tốn thêm tải CPU.
+
+---
+
+## 5. VÒNG ĐỜI THIẾT BỊ MOBILE (`PlatformSubsystem`)
+
+`PlatformSubsystem` (`res://source/engine/core/platform_subsystem.gd`) kiểm soát toàn bộ tín hiệu hệ điều hành Android và iOS (`_notification(what: int)`):
+
+1. **Tình Huống 1 — Tạm Ẩn Ứng Dụng (`NOTIFICATION_APPLICATION_PAUSED` / `NOTIFICATION_APPLICATION_FOCUS_OUT`):**
+   * **Hành vi thực tế:** Người chơi bấm nút Home, vuốt thanh điều hướng để chuyển sang lướt Web, xem phim, nghe điện thoại hoặc khóa màn hình.
+   * **Hành động của Engine:**
+     * Đặt `_is_suspended = true`, tạm dừng vòng lặp mô phỏng (`get_tree().paused = true`) và tắt tiếng tổng (`AudioServer.set_bus_mute(0, true)`) để không phát nhạc nền đè lên ứng dụng khác và tiết kiệm pin tối đa.
+     * Kích hoạt lưu Checkpoint an toàn xuống ổ đĩa (`SaveSubsystem.checkpoint_flush()`) phòng trường hợp sau đó người chơi vuốt tắt hẳn app từ trình đa nhiệm.
+     * **NGHIÊM CẤM giải phóng RAM hay xóa Pool.** Khi người chơi quay lại game (`NOTIFICATION_APPLICATION_RESUMED` / `FOCUS_IN`), mở lại tiếng và bỏ tạm dừng ngay lập tức tại đúng khung hình cũ (`0s` chờ đợi).
+2. **Tình Huống 2 — Nút Back Hệ Thống Android (`NOTIFICATION_WM_GO_BACK_REQUEST`):**
+   * Không tắt ngang ứng dụng; phát tín hiệu `exit_confirmation_requested` qua `SignalSubsystem` để mở hộp thoại xác nhận *"Bạn có muốn lưu tiến trình và thoát trò chơi không?"*.
+3. **Tình Huống 3 — Thoát Hẳn Trò Chơi (`NOTIFICATION_WM_CLOSE_REQUEST` / Xác Nhận Thoát):**
+   * Chặn tắt ngang bằng `get_tree().set_auto_accept_quit(false)`.
+   * Hiển thị lớp phủ khóa toàn màn hình `ShutdownScreen` với thông báo: *"Đang lưu tiến trình và đóng trò chơi an toàn, vui lòng không tắt nguồn..."*.
+   * Chạy tuần tự 4 bước có thanh tiến trình: Dừng mô phỏng (25%) -> Đồng bộ `WorldState` vào `SaveSubsystem` (50%) -> Nén ZSTD, ghi Atomic Rename & đóng File Handle (85%) -> Gọi `GameEngine.shutdown_all_subsystems()` giải phóng RAM tuần tự (100%) -> Gọi `get_tree().quit()`.
+
+---
+
+## 6. MÃ NGUỒN PRODUCTION ĐẦY ĐỦ (`res://source/engine/core/`)
+
+### 6.1. `engine_subsystem.gd` & `game_engine.gd`
+```gdscript
+# res://source/engine/core/engine_subsystem.gd
+class_name EngineSubsystem
+extends Node
+
+func on_subsystem_init(_engine: GameEngine) -> void:
+	pass
+
+func on_subsystem_ready() -> void:
+	pass
+
+func on_subsystem_shutdown() -> void:
+	pass
+```
+
+```gdscript
+# res://source/engine/core/game_engine.gd (Autoload duy nhất trong project.godot)
+class_name GameEngine
+extends Node
+
+static var _instance: GameEngine = null
+var _subsystems: Dictionary[Script, EngineSubsystem] = {}
+var _ordered_list: Array[EngineSubsystem] = []
+
+func _enter_tree() -> void:
+	if _instance != null and _instance != self:
+		queue_free()
+		return
+	_instance = self
+
+static func register_subsystem(subsystem_script: Script) -> EngineSubsystem:
+	if _instance == null:
+		return null
+	if _instance._subsystems.has(subsystem_script):
+		return _instance._subsystems[subsystem_script]
+	var instance: EngineSubsystem = subsystem_script.new() as EngineSubsystem
+	instance.name = StringName(subsystem_script.get_global_name())
+	_instance.add_child(instance)
+	_instance._subsystems[subsystem_script] = instance
+	_instance._ordered_list.append(instance)
+	instance.on_subsystem_init(_instance)
+	return instance
+
+static func get_subsystem(subsystem_script: Script) -> EngineSubsystem:
+	if _instance == null:
+		return null
+	return _instance._subsystems.get(subsystem_script, null)
+
+static func finalize_subsystem_bindings() -> void:
+	if _instance == null:
+		return
+	for sub: EngineSubsystem in _instance._ordered_list:
+		sub.on_subsystem_ready()
+
+static func shutdown_all_subsystems() -> void:
+	if _instance == null:
+		return
+	for i: int in range(_instance._ordered_list.size() - 1, -1, -1):
+		_instance._ordered_list[i].on_subsystem_shutdown()
+		_instance._ordered_list[i].queue_free()
+	_instance._ordered_list.clear()
+	_instance._subsystems.clear()
+```
+
+### 6.2. `signal_subsystem.gd` (Kênh Tín Hiệu Trung Tâm — 0 Cấp Phát Rác)
+```gdscript
+# res://source/engine/core/signal_subsystem.gd
+class_name SignalSubsystem
+extends EngineSubsystem
+
+@warning_ignore("unused_signal")
+signal sync_state_before_save
+@warning_ignore("unused_signal")
+signal exit_confirmation_requested
+@warning_ignore("unused_signal")
+signal render_distance_changed(new_radius_chunks: int)
+@warning_ignore("unused_signal")
+signal vfx_quality_changed(quality_tier: int)
+@warning_ignore("unused_signal")
+signal damage_number_requested(world_pos: Vector3, amount: int, is_crit: bool, tag_key: StringName)
+@warning_ignore("unused_signal")
+signal hit_stop_triggered(duration_sec: float, time_scale: float)
+@warning_ignore("unused_signal")
+signal speech_bubble_requested(target_node: Node3D, text_key: StringName, duration_sec: float)
+```
+
+### 6.3. `platform_subsystem.gd` (Quản Lý Vòng Đời Android / iOS)
+```gdscript
+# res://source/engine/core/platform_subsystem.gd
+class_name PlatformSubsystem
+extends EngineSubsystem
+
+signal app_suspended
+signal app_resumed
+signal shutdown_started(status_message: String)
+signal shutdown_progress(percent: float, status_message: String)
+
+var _is_suspended: bool = false
+var _is_shutting_down: bool = false
+
+func on_subsystem_init(_engine: GameEngine) -> void:
+	get_tree().set_auto_accept_quit(false)
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT:
+			_handle_background_suspend()
+		NOTIFICATION_APPLICATION_RESUMED, NOTIFICATION_APPLICATION_FOCUS_IN:
+			_handle_foreground_resume()
+		NOTIFICATION_WM_GO_BACK_REQUEST:
+			if not _is_shutting_down:
+				var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+				if sig != null:
+					sig.exit_confirmation_requested.emit()
+		NOTIFICATION_WM_CLOSE_REQUEST:
+			request_graceful_shutdown()
+
+func _handle_background_suspend() -> void:
+	if _is_suspended or _is_shutting_down:
+		return
+	_is_suspended = true
+	get_tree().paused = true
+	AudioServer.set_bus_mute(0, true)
+	app_suspended.emit()
+
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.sync_state_before_save.emit()
+
+	var save_sys: SaveSubsystem = GameEngine.get_subsystem(SaveSubsystem) as SaveSubsystem
+	if save_sys != null:
+		save_sys.checkpoint_flush()
+
+func _handle_foreground_resume() -> void:
+	if not _is_suspended or _is_shutting_down:
+		return
+	_is_suspended = false
+	AudioServer.set_bus_mute(0, false)
+	get_tree().paused = false
+	app_resumed.emit()
+
+func request_graceful_shutdown() -> void:
+	if _is_shutting_down:
+		return
+	_is_shutting_down = true
+
+	shutdown_started.emit("Đang lưu tiến trình và đóng trò chơi an toàn...")
+	await get_tree().process_frame
+
+	shutdown_progress.emit(25.0, "Đang tạm dừng mô phỏng thế giới...")
+	get_tree().paused = true
+	await get_tree().process_frame
+
+	shutdown_progress.emit(50.0, "Đang đồng bộ dữ liệu nhân vật và thế giới...")
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.sync_state_before_save.emit()
+	await get_tree().process_frame
+
+	shutdown_progress.emit(85.0, "Đang nén ZSTD và ghi an toàn xuống bộ nhớ...")
+	var save_sys: SaveSubsystem = GameEngine.get_subsystem(SaveSubsystem) as SaveSubsystem
+	if save_sys != null:
+		save_sys.finalize_and_close()
+	await get_tree().process_frame
+
+	shutdown_progress.emit(100.0, "Hoàn tất! Đang thoát ứng dụng...")
+	GameEngine.shutdown_all_subsystems()
+	await get_tree().create_timer(0.2, true, false, true).timeout
+
+	get_tree().quit()
+```
