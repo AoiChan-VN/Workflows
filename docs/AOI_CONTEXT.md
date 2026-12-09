@@ -1,0 +1,1528 @@
+# MASTER CONTEXT (TDD + GDD)
+Generated automatically from docs/engine/ and docs/gameplay/. Do not edit directly.
+
+================================================================================
+# TDD-01: CORE ENGINE ARCHITECTURE & SUBSYSTEM FRAMEWORK
+**DOCUMENT ID:** `TDD-01` | **ENGINE:** Godot 4.7.2 Stable (GDScript 2.0) | **TARGET:** Android & iOS (Mobile Renderer)
+**MODULE PATH:** `res://source/engine/core/` | **REUSABILITY:** 100% Game-Agnostic Core Framework
+
+> **CHỈ THỊ BẮT BUỘC CHO AI:** Toàn bộ thư mục `res://source/engine/` là **Hạ tầng Engine lõi tái sử dụng 100%** (tương đương kiến trúc `UGameInstance` + `UGameInstanceSubsystem` của Unreal Engine). Tầng này **TUYỆT ĐỐI KHÔNG ĐƯỢC PHÉP** chứa bất kỳ logic, tên biến hay dữ liệu đặc thù nào của trò chơi hiện tại (không tên chiêu thức, không tên quái vật, không logic túi đồ hay hệ thống bay). Khi sao chép `res://source/engine/` sang một dự án game mới, toàn bộ hạ tầng này phải biên dịch và chạy ngay lập tức mà không cần sửa đổi.
+
+---
+
+## 1. TỆP CẤU HÌNH `project.godot` CHUẨN PRODUCTION MOBILE
+
+AI phải khởi tạo tệp `res://project.godot` với chính xác các tham số tối ưu phần cứng di động và bật sẵn các cờ quan trọng (`physics_interpolation`, `use_occlusion_culling`, `shader_globals`, và **duy nhất 1 Autoload `GameEngine`**):
+
+```ini
+config_version=5
+
+[application]
+config/name="MobileActionRPG"
+run/main_scene="res://source/main.tscn"
+config/features=PackedStringArray("4.7", "Mobile")
+
+[autoload]
+GameEngine="*res://source/engine/core/game_engine.gd"
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=6
+
+[input_devices]
+pointing/emulate_touch_from_mouse=true
+sensors/enable_gyroscope=true
+sensors/enable_accelerometer=true
+
+[physics]
+common/physics_ticks_per_second=60
+common/max_physics_steps_per_frame=4
+common/physics_interpolation=true
+
+[rendering]
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+scaling_3d/mode=0
+scaling_3d/scale=1.0
+anti_aliasing/quality/msaa_3d=0
+occlusion_culling/use_occlusion_culling=true
+shadows/directional_shadow/size=2048
+environment/defaults/default_clear_color=Color(0.08, 0.1, 0.14, 1)
+
+[shader_globals]
+wind_strength={
+"type": "float",
+"value": 0.35
+}
+wind_direction={
+"type": "vec2",
+"value": Vector2(1, 0.4)
+}
+```
+
+---
+
+## 2. LUẬT THÉP KỸ THUẬT & CHỐT CHẶN BIÊN DỊCH GODOT 4.7.2
+
+Mọi tệp mã nguồn `.gd` trong toàn bộ dự án (cả `engine/` và `gameplay/`) phải tuân thủ 8 luật thép sau để vượt qua trình biên dịch Godot 4.7.2 với **0 Errors & 0 Warnings**:
+
+1. **100% Pure Offline Singleplayer Mobile:**
+   * Cấm tạo `dedicated.tscn`, cấm cấu hình export Windows/Linux/macOS, cấm dùng `ENetMultiplayerPeer`, `WebRTCMultiplayerPeer` hay bất kỳ RPC mạng nào. Game vận hành 100% độc lập kể cả khi bật chế độ máy bay.
+2. **Nghiêm Cấm Lạm Dụng Autoload:**
+   * Duy nhất `GameEngine` được phép nằm trong `[autoload]`. Mọi hệ thống con đều kế thừa `EngineSubsystem` và đăng ký qua `GameEngine.register_subsystem()`.
+3. **Zero-Runtime-Allocation (Cấm cấp phát rác lúc đang chơi):**
+   * Tuyệt đối cấm gọi `load()`, `ResourceLoader.load()`, `.instantiate()`, hoặc `.queue_free()` bên trong vòng lặp gameplay (`_process`, `_physics_process`, hệ thống chiến đấu, AI, nhặt đồ, di chuyển). Mọi đối tượng động phải lấy từ các bể chuyên biệt (`Pools`).
+4. **100% Static Typing (Định kiểu tĩnh tuyệt đối):**
+   * Mọi biến cục bộ, biến thành viên, tham số và kiểu trả về phải khai báo tường minh kiểu dữ liệu (`var items: Array[Dictionary] = []`, `var lookup: Dictionary[StringName, Variant] = {}`).
+   * Mọi ID tra cứu (kỹ năng, vật phẩm, VFX, âm thanh, loài sinh vật) bắt buộc dùng `StringName` (`&"id_name"`) để so sánh địa chỉ bộ nhớ `O(1)`.
+5. **Chống Lỗi Chia Số Nguyên (`INTEGER_DIVISION`):**
+   * Luôn ép kiểu `float(a) / float(b)` trước mọi phép chia tính tỷ lệ/phần trăm.
+6. **Hashing Chuẩn Godot 4.7.2:**
+   * Bắt buộc sử dụng `HashingContext` (`HASH_SHA256` hoặc `HASH_MD5`) + `.hex_encode()`, cấm gọi `.md5_text()` trực tiếp trên `PackedByteArray`.
+7. **An Toàn Vector3 & `Basis.looking_at()`:**
+   * Luôn kiểm tra `dir.length_squared() > 0.001` và `absf(dir.normalized().dot(Vector3.UP)) < 0.98` trước khi gọi `Basis.looking_at(dir, Vector3.UP)`.
+8. **Chống Trùng Tên Thuộc Tính Node & Chuẩn Mobile Renderer:**
+   * Không đặt tên biến cục bộ là `name`, `position`, `rotation`, `scale`, `visible`, `owner` trong lớp kế thừa `Node`.
+   * Chỉ sử dụng `Viewport.SCALING_3D_MODE_BILINEAR` (`mode=0`) cho thanh trượt Render Scale; cấm dùng MSAA 8x, FSR2 hay MetalFX trên Mobile Renderer.
+
+---
+
+## 3. KIẾN TRÚC `GameEngine` & `EngineSubsystem` (`res://source/engine/core/`)
+
+### 3.1. Quy Chuẩn Đặt Tên & Tách Biệt Giao Tiếp
+* Tất cả hệ thống con kế thừa từ `EngineSubsystem` đều có vòng đời 3 pha đồng bộ:
+  1. `on_subsystem_init(engine: GameEngine) -> void`: Khởi tạo cấu trúc nội bộ, mở kết nối ổ đĩa, cấp phát bộ nhớ tĩnh.
+  2. `on_subsystem_ready() -> void`: Đăng ký lắng nghe tín hiệu từ `SignalSubsystem` sau khi toàn bộ các Subsystem khác đã được khởi tạo xong.
+  3. `on_subsystem_shutdown() -> void`: Xả dữ liệu lần cuối xuống đĩa và giải phóng bộ nhớ theo thứ tự ngược lại (`LIFO` — hệ thống khởi tạo sau cùng sẽ tắt đầu tiên).
+
+### 3.2. Chuỗi Khởi Động 6 Pha Tại `BootScreen` (`boot_sequence`)
+Khi `res://source/main.tscn` chạy lên, `GameEngine` điều phối quá trình nạp 100% tài nguyên thường trú vào RAM qua **6 pha tuần tự**, phát tín hiệu `boot_progress_changed(percent: float, status_key: StringName)` để cập nhật thanh tiến trình trên UI:
+
+* **Pha 1 (`0% -> 15%`) — `ConfigSubsystem` & `SignalSubsystem`:**
+  * Nạp `user://config/preferences.cfg` qua `ConfigFile`. Nếu chưa tồn tại, tự động khảo sát phần cứng thiết bị (tần số quét màn hình `DisplayServer.screen_get_refresh_rate()`, số nhân CPU `OS.get_processor_count()`) để thiết lập Preset tối ưu.
+* **Pha 2 (`15% -> 35%`) — `LiveOpsSubsystem` (Fail-Safe CDN):**
+  * Kiểm tra cờ `hot_update_enabled` trong `live_ops_config.json`. Nếu bật và có kết nối mạng, đối chiếu `version.json` trên Cloudflare Pages / GitHub Pages, tải và mount `user://patches/active_patch.pck`. Nếu Offline hoặc tắt tính năng -> Bỏ qua trong `< 5ms`, tuyệt đối không chặn game.
+* **Pha 3 (`35% -> 50%`) — `SaveSubsystem` (LevelDB WAL + ZSTD):**
+  * Mở `BinaryWalStorage` tại `user://saves/slot_0/`, nạp `profile.sst` & `world_delta.sst`, chạy lại (`Replay`) nhật ký `active.wal` để phục hồi tiến trình đến mili-giây cuối cùng.
+* **Pha 4 (`50% -> 65%`) — `CatalogSubsystem` & `LocaleSubsystem`:**
+  * Nạp 100% tệp JSON thông số cân bằng (`items`, `skills`, `species`, `actors`, `mounts`, `status_effects`) vào bộ nhớ `O(1)`.
+  * Nạp tệp chuỗi ngắn (`.po`) của ngôn ngữ đang chọn vào `TranslationServer` C++.
+* **Pha 5 (`65% -> 80%`) — `ShaderCacheSubsystem` (`PSOPrewarmer`):**
+  * Gắn toàn bộ `Material` chứa `.gdshader` lên các `QuadMesh` ẩn và render qua 2 khung hình để ép GPU Driver biên dịch sẵn 100% mã máy Shader.
+* **Pha 6 (`80% -> 100%`) — Cấp Phát Tĩnh 5 Bể Đối Tượng Chuyên Biệt:**
+  * Cấp phát theo từng mẻ (batch) mỗi khung hình để UI không bị đứng hình: `ActorPool`, `CompanionPool`, `VFXPool`, `AudioPool`, `FloatingUIPool`.
+  * Sau khi đạt `100%`, gọi `GameEngine.finalize_subsystem_bindings()` và mở khóa giao diện người chơi.
+---
+
+## 4. TÁCH BIỆT TẦN SỐ MÔ PHỎNG & HIỂN THỊ (`DECOUPLED 60Hz PHYSICS / 60-90-120Hz RENDER`)
+
+1. **Nguyên Lý Vận Hành Chống Nóng Máy Mobile (Chuẩn Genshin Impact / ZZZ / PUBG Mobile):**
+   * **Vòng Lặp Vật Lý & Chiến Đấu (`Physics & Combat Tick`):** Luôn khóa cố định ở **`60Hz` (`16.67ms/tick`)** thông qua `Engine.physics_ticks_per_second = 60`. Việc giữ cố định 60Hz cho tính toán vật lý giúp kết quả kiểm tra va chạm Hitbox, cửa sổ Phản đòn (`Parry Window 0.15s`) và khung hình bất tử (`I-Frames`) chính xác 100% trên mọi thiết bị, đồng thời ngăn CPU quá nhiệt (Thermal Throttling) khi chơi lâu.
+   * **Tần Số Quét Hiển Thị (`Render FPS`):** Tách rời hoàn toàn khỏi Physics Tick. Người chơi có thể tùy chọn **`30 FPS` / `60 FPS` / `90 FPS` / `120 FPS`** trong `SettingsPanel`. Hệ thống kiểm tra tần số quét tối đa của màn hình (`DisplayServer.screen_get_refresh_rate()`) và tự động ẩn các mức FPS cao hơn giới hạn phần cứng của điện thoại.
+   * **Nội Suy Vật Lý (`Physics Interpolation`):** Kích hoạt `common/physics_interpolation=true` trong `project.godot` để bộ kết xuất tự động nội suy vị trí và góc xoay giữa các bước mô phỏng 60Hz lên màn hình 90Hz/120Hz mượt mà tuyệt đối mà không tốn thêm tải CPU.
+
+---
+
+## 5. VÒNG ĐỜI THIẾT BỊ MOBILE (`PlatformSubsystem`)
+
+`PlatformSubsystem` (`res://source/engine/core/platform_subsystem.gd`) kiểm soát toàn bộ tín hiệu hệ điều hành Android và iOS (`_notification(what: int)`):
+
+1. **Tình Huống 1 — Tạm Ẩn Ứng Dụng (`NOTIFICATION_APPLICATION_PAUSED` / `NOTIFICATION_APPLICATION_FOCUS_OUT`):**
+   * **Hành vi thực tế:** Người chơi bấm nút Home, vuốt thanh điều hướng để chuyển sang lướt Web, xem phim, nghe điện thoại hoặc khóa màn hình.
+   * **Hành động của Engine:**
+     * Đặt `_is_suspended = true`, tạm dừng vòng lặp mô phỏng (`get_tree().paused = true`) và tắt tiếng tổng (`AudioServer.set_bus_mute(0, true)`) để không phát nhạc nền đè lên ứng dụng khác và tiết kiệm pin tối đa.
+     * Kích hoạt lưu Checkpoint an toàn xuống ổ đĩa (`SaveSubsystem.checkpoint_flush()`) phòng trường hợp sau đó người chơi vuốt tắt hẳn app từ trình đa nhiệm.
+     * **NGHIÊM CẤM giải phóng RAM hay xóa Pool.** Khi người chơi quay lại game (`NOTIFICATION_APPLICATION_RESUMED` / `FOCUS_IN`), mở lại tiếng và bỏ tạm dừng ngay lập tức tại đúng khung hình cũ (`0s` chờ đợi).
+2. **Tình Huống 2 — Nút Back Hệ Thống Android (`NOTIFICATION_WM_GO_BACK_REQUEST`):**
+   * Không tắt ngang ứng dụng; phát tín hiệu `exit_confirmation_requested` qua `SignalSubsystem` để mở hộp thoại xác nhận *"Bạn có muốn lưu tiến trình và thoát trò chơi không?"*.
+3. **Tình Huống 3 — Thoát Hẳn Trò Chơi (`NOTIFICATION_WM_CLOSE_REQUEST` / Xác Nhận Thoát):**
+   * Chặn tắt ngang bằng `get_tree().set_auto_accept_quit(false)`.
+   * Hiển thị lớp phủ khóa toàn màn hình `ShutdownScreen` với thông báo: *"Đang lưu tiến trình và đóng trò chơi an toàn, vui lòng không tắt nguồn..."*.
+   * Chạy tuần tự 4 bước có thanh tiến trình: Dừng mô phỏng (25%) -> Đồng bộ `WorldState` vào `SaveSubsystem` (50%) -> Nén ZSTD, ghi Atomic Rename & đóng File Handle (85%) -> Gọi `GameEngine.shutdown_all_subsystems()` giải phóng RAM tuần tự (100%) -> Gọi `get_tree().quit()`.
+
+---
+
+## 6. MÃ NGUỒN PRODUCTION ĐẦY ĐỦ (`res://source/engine/core/`)
+
+### 6.1. `engine_subsystem.gd` & `game_engine.gd`
+```gdscript
+# res://source/engine/core/engine_subsystem.gd
+class_name EngineSubsystem
+extends Node
+
+func on_subsystem_init(_engine: GameEngine) -> void:
+	pass
+
+func on_subsystem_ready() -> void:
+	pass
+
+func on_subsystem_shutdown() -> void:
+	pass
+```
+
+```gdscript
+# res://source/engine/core/game_engine.gd (Autoload duy nhất trong project.godot)
+class_name GameEngine
+extends Node
+
+static var _instance: GameEngine = null
+var _subsystems: Dictionary[Script, EngineSubsystem] = {}
+var _ordered_list: Array[EngineSubsystem] = []
+
+func _enter_tree() -> void:
+	if _instance != null and _instance != self:
+		queue_free()
+		return
+	_instance = self
+
+static func register_subsystem(subsystem_script: Script) -> EngineSubsystem:
+	if _instance == null:
+		return null
+	if _instance._subsystems.has(subsystem_script):
+		return _instance._subsystems[subsystem_script]
+	var instance: EngineSubsystem = subsystem_script.new() as EngineSubsystem
+	instance.name = StringName(subsystem_script.get_global_name())
+	_instance.add_child(instance)
+	_instance._subsystems[subsystem_script] = instance
+	_instance._ordered_list.append(instance)
+	instance.on_subsystem_init(_instance)
+	return instance
+
+static func get_subsystem(subsystem_script: Script) -> EngineSubsystem:
+	if _instance == null:
+		return null
+	return _instance._subsystems.get(subsystem_script, null)
+
+static func finalize_subsystem_bindings() -> void:
+	if _instance == null:
+		return
+	for sub: EngineSubsystem in _instance._ordered_list:
+		sub.on_subsystem_ready()
+
+static func shutdown_all_subsystems() -> void:
+	if _instance == null:
+		return
+	for i: int in range(_instance._ordered_list.size() - 1, -1, -1):
+		_instance._ordered_list[i].on_subsystem_shutdown()
+		_instance._ordered_list[i].queue_free()
+	_instance._ordered_list.clear()
+	_instance._subsystems.clear()
+```
+
+### 6.2. `signal_subsystem.gd` (Kênh Tín Hiệu Trung Tâm — 0 Cấp Phát Rác)
+```gdscript
+# res://source/engine/core/signal_subsystem.gd
+class_name SignalSubsystem
+extends EngineSubsystem
+
+@warning_ignore("unused_signal")
+signal sync_state_before_save
+@warning_ignore("unused_signal")
+signal exit_confirmation_requested
+@warning_ignore("unused_signal")
+signal render_distance_changed(new_radius_chunks: int)
+@warning_ignore("unused_signal")
+signal vfx_quality_changed(quality_tier: int)
+@warning_ignore("unused_signal")
+signal damage_number_requested(world_pos: Vector3, amount: int, is_crit: bool, tag_key: StringName)
+@warning_ignore("unused_signal")
+signal hit_stop_triggered(duration_sec: float, time_scale: float)
+@warning_ignore("unused_signal")
+signal speech_bubble_requested(target_node: Node3D, text_key: StringName, duration_sec: float)
+```
+
+### 6.3. `platform_subsystem.gd` (Quản Lý Vòng Đời Android / iOS)
+```gdscript
+# res://source/engine/core/platform_subsystem.gd
+class_name PlatformSubsystem
+extends EngineSubsystem
+
+signal app_suspended
+signal app_resumed
+signal shutdown_started(status_message: String)
+signal shutdown_progress(percent: float, status_message: String)
+
+var _is_suspended: bool = false
+var _is_shutting_down: bool = false
+
+func on_subsystem_init(_engine: GameEngine) -> void:
+	get_tree().set_auto_accept_quit(false)
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT:
+			_handle_background_suspend()
+		NOTIFICATION_APPLICATION_RESUMED, NOTIFICATION_APPLICATION_FOCUS_IN:
+			_handle_foreground_resume()
+		NOTIFICATION_WM_GO_BACK_REQUEST:
+			if not _is_shutting_down:
+				var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+				if sig != null:
+					sig.exit_confirmation_requested.emit()
+		NOTIFICATION_WM_CLOSE_REQUEST:
+			request_graceful_shutdown()
+
+func _handle_background_suspend() -> void:
+	if _is_suspended or _is_shutting_down:
+		return
+	_is_suspended = true
+	get_tree().paused = true
+	AudioServer.set_bus_mute(0, true)
+	app_suspended.emit()
+
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.sync_state_before_save.emit()
+
+	var save_sys: SaveSubsystem = GameEngine.get_subsystem(SaveSubsystem) as SaveSubsystem
+	if save_sys != null:
+		save_sys.checkpoint_flush()
+
+func _handle_foreground_resume() -> void:
+	if not _is_suspended or _is_shutting_down:
+		return
+	_is_suspended = false
+	AudioServer.set_bus_mute(0, false)
+	get_tree().paused = false
+	app_resumed.emit()
+
+func request_graceful_shutdown() -> void:
+	if _is_shutting_down:
+		return
+	_is_shutting_down = true
+
+	shutdown_started.emit("Đang lưu tiến trình và đóng trò chơi an toàn...")
+	await get_tree().process_frame
+
+	shutdown_progress.emit(25.0, "Đang tạm dừng mô phỏng thế giới...")
+	get_tree().paused = true
+	await get_tree().process_frame
+
+	shutdown_progress.emit(50.0, "Đang đồng bộ dữ liệu nhân vật và thế giới...")
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.sync_state_before_save.emit()
+	await get_tree().process_frame
+
+	shutdown_progress.emit(85.0, "Đang nén ZSTD và ghi an toàn xuống bộ nhớ...")
+	var save_sys: SaveSubsystem = GameEngine.get_subsystem(SaveSubsystem) as SaveSubsystem
+	if save_sys != null:
+		save_sys.finalize_and_close()
+	await get_tree().process_frame
+
+	shutdown_progress.emit(100.0, "Hoàn tất! Đang thoát ứng dụng...")
+	GameEngine.shutdown_all_subsystems()
+	await get_tree().create_timer(0.2, true, false, true).timeout
+
+	get_tree().quit()
+```
+
+
+================================================================================
+# TDD-02: TWO-TIER MEMORY ARCHITECTURE, SEGREGATED POOLS & LEVELDB STORAGE
+**DOCUMENT ID:** `TDD-02` | **MODULE PATHS:** `res://source/engine/memory/`, `source/engine/storage/`, `source/engine/rendering/` | **DEPENDENCIES:** `TDD-01`
+
+> **CHỈ THỊ KỸ THUẬT CHO AI:** Tài liệu này quy định kiến trúc quản lý bộ nhớ RAM theo tiêu chuẩn các game Mobile thế giới mở AAA (*Genshin Impact*, *Zenless Zone Zero*, *Wuthering Waves*) nhằm đảm bảo vận hành ổn định trên cả thiết bị tầm trung RAM 4GB (giới hạn cấp phát OS ~1.2GB–1.5GB) lẫn thiết bị cao cấp RAM 12GB+, đồng thời thiết lập bộ máy lưu trữ cục bộ chuẩn **LevelDB (MemTable + WAL CRC32 + ZSTD Atomic Rename)** chống hỏng file save tuyệt đối và không tốn chi phí thuê VPS/MySQL.
+
+---
+
+## 1. KIẾN TRÚC BỘ NHỚ 2 TẦNG (CHỐNG OOM CRASH TRÊN MÁY 4GB RAM)
+
+Để tránh tình trạng tràn bộ nhớ (Out-Of-Memory Crash) khi mở game trên điện thoại RAM 4GB, toàn bộ tài nguyên của trò chơi được phân tách thành **2 Tầng Bộ Nhớ** nghiêm ngặt:
+
+### 1.1. Tầng 1 — Bộ Nhớ Thường Trú (`Persistent Resident Memory` — Nạp 1 Lần Lúc Boot)
+* **Thời điểm nạp:** Thực hiện duy nhất 1 lần tại màn hình khởi động (`BootScreen`).
+* **Thời gian tồn tại:** Giữ cố định trên RAM suốt vòng đời ứng dụng, chỉ giải phóng khi người chơi xác nhận thoát game (`Graceful Shutdown`).
+* **Thành phần bao gồm (~350MB – 450MB RAM):**
+  * Toàn bộ mã nguồn `GameEngine` và các `EngineSubsystem`.
+  * Toàn bộ bảng thông số cân bằng (`CatalogSubsystem` từ `schemas/*.json`) và chuỗi bản địa hóa ngắn (`.po` của ngôn ngữ đang chọn).
+  * Mô hình, Rig, AnimationTree và trang bị của **Nhân vật chính (Player)**.
+  * Hệ thống giao diện (`CombatHUD`, `CharacterInventoryOverlay`, `SettingsPanel`, `RadialEmoteWheel`, Font chữ).
+  * Toàn bộ Shaders đã biên dịch sẵn (`ShaderCacheSubsystem` / `PSOPrewarmer`).
+  * **5 Bể Đối Tượng Chuyên Biệt** (`ActorPool`, `CompanionPool`, `VFXPool`, `AudioPool`, `FloatingUIPool`).
+
+### 1.2. Tầng 2 — Bộ Nhớ Phân Vùng Thế Giới (`Region / Zone Streaming Memory`)
+* **Thời điểm nạp:** Nạp bất đồng bộ qua `ResourceLoader.load_threaded_request()` khi khởi đầu ở Vùng 1 hoặc khi người chơi di chuyển qua Cổng chuyển vùng (Region Portal) sang Vùng 2, Vùng 3...
+* **Thành phần bao gồm:** Địa hình chi tiết, kiến trúc đặc thù, kết cấu (Texture) môi trường, thực vật (`MultiMesh`) và Boss đặc thù của riêng Vùng đó.
+* **Quy Trình Chuyển Vùng An Toàn (Zero-Leak Region Transition):**
+  1. Thu hồi toàn bộ thực thể động của Vùng cũ về các Pool (`ActorPool`, `VFXPool`).
+  2. Gỡ bỏ Scene và tài nguyên của Vùng cũ (`queue_free()` + xóa tham chiếu) -> Ép hệ thống thu hồi VRAM/RAM của Vùng cũ trước.
+  3. Nạp tài nguyên Vùng mới vào RAM và biên dịch bổ sung Shader đặc thù (nếu có) trước khi tắt màn hình chuyển cảnh.
+
+---
+
+## 2. PHÂN LOẠI 5 BỂ ĐỐI TƯỢNG CHUYÊN BIỆT (SEGREGATED TYPED POOLS)
+
+Cấm tuyệt đối việc gộp chung mọi đối tượng vào một bể tổng hợp. Hệ thống tách biệt **5 bể độc lập** theo ngân sách phần cứng Mobile:
+
+1. **`ActorPool` (`res://source/gameplay/combat/actor_pool.gd`):**
+   * Quản lý Quái vật chiến đấu (`CombatActor` — tối đa `25` instances) và Vật phẩm rơi (`LootDrop` — tối đa `35` instances).
+2. **`CompanionPool` (`res://source/gameplay/companions/companion_pool.gd`):**
+   * Quản lý Thú cưng, Linh sủng và Pháp khí/Thú cưỡi bay triệu hồi (`MAX_COMPANION_INSTANCES: int = 6`).
+3. **`VFXPool` (`res://source/engine/rendering/vfx_pool.gd`):**
+   * Quản lý hiệu ứng hạt (`GPUParticles3D`), vệt chém, sóng va chạm với cơ chế **Ring-Buffer** (tự động thu hồi hiệu ứng cũ nhất khi đầy).
+   * Ngân sách tự động co giãn theo cài đặt `vfx_quality`: `OFF = 0` (chỉ giữ vạch cảnh báo đòn đánh đỏ của Boss), `LOW = 15`, `MEDIUM = 30`, `HIGH = 45`.
+4. **`AudioPool` (`res://source/engine/core/audio_pool.gd`):**
+   * Quản lý `20` kênh phát âm thanh 3D (`AudioStreamPlayer3D`) với chính sách **Priority Stealing** (ưu tiên âm thanh của Player, ghi đè kênh ở xa Camera nhất khi đầy).
+5. **`FloatingUIPool` (`res://source/gameplay/interface/floating_ui_pool.gd`):**
+   * Quản lý nhãn số sát thương 2D (`35` instances), thanh máu quái thường hiện tạm 3 giây (`20` instances), và bong bóng thoại nổi `SpeechBubble` (`8` instances).
+
+---
+
+## 3. QUY HOẠCH BỘ NHỚ THIẾT BỊ (`user://`)
+
+Mọi tệp tin tạo ra trên máy người chơi bắt buộc nằm gọn trong 5 thư mục chuyên biệt dưới đây, cấm ghi rác ra thư mục gốc `user://`:
+
+```text
+user://
+├── saves/                                       [Tiến trình người chơi - Bảo vệ 3 lớp SST + Backup + WAL]
+│   ├── slots_index.bin                          (Tóm tắt các Slot: Cấp độ, Vùng hiện tại, Thời gian chơi)
+│   └── slot_0/
+│       ├── profile.sst                          (Chỉ số nhân vật, trang bị, túi đồ, kỹ năng, Pet nén ZSTD)
+│       ├── profile_backup.sst                   (Bản dự phòng an toàn của lần nén thành công liền trước)
+│       ├── world_delta.sst                      (Biến động thế giới: rương đã mở, Boss đã hạ nén ZSTD)
+│       ├── world_delta_backup.sst               (Bản dự phòng an toàn của thế giới)
+│       └── active.wal                           (Nhật ký ghi nối tiếp thời gian thực + Checksum 32-bit)
+│
+├── patches/                                     [Cập nhật nóng từ CDN - Rolling Single File]
+│   ├── manifest.json                            (Lưu patch_version hiện tại & mã SHA-256 chuẩn)
+│   └── active_patch.pck                         (Duy nhất 1 gói vá tích lũy đã mã hóa AES-256)
+│
+├── config/                                      [Cấu hình người dùng]
+│   └── preferences.cfg                          (Đồ họa, Culling Radius, Gyroscope, Âm thanh, Bố cục HUD)
+│
+├── cache/                                       [Bộ nhớ đệm tạm - An toàn để xóa khi dọn rác]
+│   └── web_banners/                             (Hình ảnh sự kiện tải từ trang Web tĩnh)
+│
+└── logs/                                        [Nhật ký vận hành]
+    └── session_latest.log                       (Ghi nhận cảnh báo/lỗi runtime để chẩn đoán)
+```
+
+---
+
+## 4. MÃ NGUỒN PRODUCTION ĐẦY ĐỦ (`MemorySubsystem`, `BinaryWalStorage` & `SaveSubsystem`)
+
+### 4.1. `res://source/engine/memory/memory_subsystem.gd` (Giám Sát RAM & Dynamic Resolution)
+```gdscript
+class_name MemorySubsystem
+extends EngineSubsystem
+
+const CHECK_INTERVAL_SEC: float = 5.0
+const MIN_DYNAMIC_SCALE: float = 0.60
+
+var _elapsed: float = 0.0
+var _base_render_scale: float = 0.85
+var _current_dynamic_scale: float = 0.85
+var _drs_enabled: bool = true
+
+func on_subsystem_init(_engine: GameEngine) -> void:
+	_elapsed = 0.0
+
+func configure_drs(enabled: bool, base_scale: float) -> void:
+	_drs_enabled = enabled
+	_base_render_scale = clampf(base_scale, MIN_DYNAMIC_SCALE, 1.0)
+	_current_dynamic_scale = _base_render_scale
+	_apply_viewport_scale(_current_dynamic_scale)
+
+func _process(delta: float) -> void:
+	if not _drs_enabled:
+		return
+	_elapsed += delta
+	if _elapsed < CHECK_INTERVAL_SEC:
+		return
+	_elapsed = 0.0
+	_evaluate_thermal_and_fps()
+
+func _evaluate_thermal_and_fps() -> void:
+	var target_fps: int = Engine.max_fps if Engine.max_fps > 0 else 60
+	var actual_fps: float = Engine.get_frames_per_second()
+	var threshold_low: float = float(target_fps) * 0.85
+	var threshold_high: float = float(target_fps) * 0.96
+
+	if actual_fps < threshold_low and _current_dynamic_scale > MIN_DYNAMIC_SCALE:
+		_current_dynamic_scale = maxf(MIN_DYNAMIC_SCALE, _current_dynamic_scale - 0.05)
+		_apply_viewport_scale(_current_dynamic_scale)
+	elif actual_fps >= threshold_high and _current_dynamic_scale < _base_render_scale:
+		_current_dynamic_scale = minf(_base_render_scale, _current_dynamic_scale + 0.05)
+		_apply_viewport_scale(_current_dynamic_scale)
+
+func _apply_viewport_scale(scale_val: float) -> void:
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		vp.scaling_3d_scale = scale_val
+```
+
+### 4.2. `res://source/engine/storage/binary_wal_storage.gd` (Lõi LevelDB: WAL CRC32 + ZSTD Atomic Write)
+```gdscript
+class_name BinaryWalStorage
+extends RefCounted
+
+const MAGIC_HEADER: int = 0x47444C44 # "GDLD"
+
+var _sst_path: String = ""
+var _backup_path: String = ""
+var _wal_path: String = ""
+var _memtable: Dictionary[String, Variant] = {}
+var _wal_file: FileAccess = null
+var _is_dirty: bool = false
+
+func configure_paths(sst_file: String, backup_file: String, wal_file: String) -> void:
+	_sst_path = sst_file
+	_backup_path = backup_file
+	_wal_path = wal_file
+
+func open() -> void:
+	var base_dir: String = _sst_path.get_base_dir()
+	if not DirAccess.dir_exists_absolute(base_dir):
+		DirAccess.make_dir_recursive_absolute(base_dir)
+	if not _load_sstable(_sst_path):
+		_load_sstable(_backup_path)
+	_replay_wal()
+	_open_wal_append()
+
+func put(key: String, value: Variant, immediate_flush: bool = false) -> void:
+	_memtable[key] = value
+	_is_dirty = true
+	if _wal_file != null:
+		var record: Dictionary = {"k": key, "v": value}
+		var payload: PackedByteArray = var_to_bytes(record)
+		var checksum: int = _compute_checksum(payload)
+		_wal_file.store_32(MAGIC_HEADER)
+		_wal_file.store_32(payload.size())
+		_wal_file.store_32(checksum)
+		_wal_file.store_buffer(payload)
+		if immediate_flush:
+			_wal_file.flush()
+
+func get_value(key: String, default_value: Variant = null) -> Variant:
+	return _memtable.get(key, default_value)
+
+func compact_to_sstable() -> bool:
+	if not _is_dirty and FileAccess.file_exists(_sst_path):
+		return true
+
+	var raw_bytes: PackedByteArray = var_to_bytes(_memtable)
+	var compressed: PackedByteArray = raw_bytes.compress(FileAccess.COMPRESSION_ZSTD)
+	var temp_path: String = _sst_path + ".tmp"
+
+	var out_file: FileAccess = FileAccess.open(temp_path, FileAccess.WRITE)
+	if out_file == null:
+		return false
+
+	out_file.store_32(MAGIC_HEADER)
+	out_file.store_32(raw_bytes.size())
+	out_file.store_32(_compute_checksum(compressed))
+	out_file.store_buffer(compressed)
+	out_file.flush()
+	out_file.close()
+
+	if FileAccess.file_exists(_sst_path):
+		if FileAccess.file_exists(_backup_path):
+			DirAccess.remove_absolute(_backup_path)
+		DirAccess.rename_absolute(_sst_path, _backup_path)
+
+	DirAccess.rename_absolute(temp_path, _sst_path)
+
+	if _wal_file != null:
+		_wal_file.close()
+	var reset_wal: FileAccess = FileAccess.open(_wal_path, FileAccess.WRITE)
+	if reset_wal != null:
+		reset_wal.close()
+	_open_wal_append()
+
+	_is_dirty = false
+	return true
+
+func close() -> void:
+	compact_to_sstable()
+	if _wal_file != null:
+		_wal_file.flush()
+		_wal_file.close()
+		_wal_file = null
+
+func _load_sstable(path: String) -> bool:
+	if not FileAccess.file_exists(path):
+		return false
+	var file: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() < 12:
+		return false
+	var magic: int = file.get_32()
+	var original_size: int = file.get_32()
+	var stored_checksum: int = file.get_32()
+	var compressed: PackedByteArray = file.get_buffer(file.get_length() - 12)
+	file.close()
+
+	if magic != MAGIC_HEADER or _compute_checksum(compressed) != stored_checksum:
+		return false
+
+	var decompressed: PackedByteArray = compressed.decompress(original_size, FileAccess.COMPRESSION_ZSTD)
+	var parsed: Variant = bytes_to_var(decompressed)
+	if parsed is Dictionary:
+		_memtable.assign(parsed)
+		return true
+	return false
+
+func _replay_wal() -> void:
+	if not FileAccess.file_exists(_wal_path):
+		return
+	var file: FileAccess = FileAccess.open(_wal_path, FileAccess.READ)
+	if file == null:
+		return
+	while file.get_position() + 12 <= file.get_length():
+		var magic: int = file.get_32()
+		var payload_size: int = file.get_32()
+		var stored_checksum: int = file.get_32()
+		if magic != MAGIC_HEADER or file.get_position() + payload_size > file.get_length():
+			break
+		var payload: PackedByteArray = file.get_buffer(payload_size)
+		if _compute_checksum(payload) != stored_checksum:
+			break
+		var entry: Variant = bytes_to_var(payload)
+		if entry is Dictionary and entry.has("k") and entry.has("v"):
+			_memtable[str(entry["k"])] = entry["v"]
+			_is_dirty = true
+	file.close()
+
+func _open_wal_append() -> void:
+	if FileAccess.file_exists(_wal_path):
+		_wal_file = FileAccess.open(_wal_path, FileAccess.READ_WRITE)
+		if _wal_file != null:
+			_wal_file.seek_end()
+	else:
+		_wal_file = FileAccess.open(_wal_path, FileAccess.WRITE)
+
+func _compute_checksum(data: PackedByteArray) -> int:
+	var ctx: HashingContext = HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	ctx.update(data)
+	var digest: PackedByteArray = ctx.finish()
+	return digest.decode_u32(0)
+```
+
+### 4.3. `res://source/engine/storage/save_subsystem.gd`
+```gdscript
+class_name SaveSubsystem
+extends EngineSubsystem
+
+var _profile_store: BinaryWalStorage = BinaryWalStorage.new()
+var _world_delta_store: BinaryWalStorage = BinaryWalStorage.new()
+var _active_slot: int = 0
+
+func on_subsystem_init(_engine: GameEngine) -> void:
+	load_slot(0)
+
+func load_slot(slot_index: int) -> void:
+	_active_slot = slot_index
+	var slot_dir: String = "user://saves/slot_%d/" % slot_index
+	_profile_store.configure_paths(
+		slot_dir + "profile.sst",
+		slot_dir + "profile_backup.sst",
+		slot_dir + "active.wal"
+	)
+	_world_delta_store.configure_paths(
+		slot_dir + "world_delta.sst",
+		slot_dir + "world_delta_backup.sst",
+		slot_dir + "world_active.wal"
+	)
+	_profile_store.open()
+	_world_delta_store.open()
+
+func put_profile(key: String, value: Variant, critical: bool = false) -> void:
+	_profile_store.put(key, value, critical)
+
+func get_profile(key: String, default_val: Variant = null) -> Variant:
+	return _profile_store.get_value(key, default_val)
+
+func put_world_delta(key: String, value: Variant, critical: bool = false) -> void:
+	_world_delta_store.put(key, value, critical)
+
+func get_world_delta(key: String, default_val: Variant = null) -> Variant:
+	return _world_delta_store.get_value(key, default_val)
+
+func checkpoint_flush() -> void:
+	_profile_store.compact_to_sstable()
+	_world_delta_store.compact_to_sstable()
+
+func finalize_and_close() -> void:
+	_profile_store.close()
+	_world_delta_store.close()
+
+func on_subsystem_shutdown() -> void:
+	finalize_and_close()
+```
+
+
+================================================================================
+# TDD-03: 3-TIER SMART CULLING, MULTIMESH & MOBILE SHADERS
+**DOCUMENT ID:** `TDD-03` | **MODULE PATHS:** `res://source/engine/spatial/`, `source/engine/rendering/`, `content/shaders/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`
+
+> **CHỈ THỊ KỸ THUẬT CHO AI:** Tài liệu này quy định kiến trúc tối ưu hóa kết xuất (Rendering Optimization) cho GPU di động (Adreno, Mali, Apple GPU). Mọi thực thể, địa hình, thực vật và hiệu ứng phải vận hành qua **Hệ Thống Ẩn/Hiện Thông Minh 3 Tầng + Culling Độ Cao Khi Bay** để không bao giờ lãng phí sức mạnh GPU/CPU vẽ các vật thể nằm sau lưng Camera hoặc bị che khuất sau núi/tường, kết hợp **Quản Lý MultiMesh Tự Động (GPU Instancing)** và **Biên Dịch Trước Shader (`PSOPrewarmer`)**.
+
+---
+
+## 1. HỆ THỐNG ẨN/HIỆN THÔNG MINH 3 TẦNG + ALTITUDE CULLING
+
+### 1.1. Tầng 1 — Lọc Bán Kính Lưới Tọa Độ (`SpatialCullingSubsystem` — Ô lưới `32.0m x 32.0m`)
+* **Bản Chất Chunk (Tuyệt đối không phải Map `.tscn`):**
+  * Ô lưới `32.0m x 32.0m` (`Vector2i(chunk_x, chunk_z)`) chỉ là vùng không gian ảo lọc Bật/Tắt hiển thị quanh Player, **không có quyền thay đổi dữ liệu thế giới**.
+* **Giới Hạn Bán Kính Động Theo Thế Giới (`Dynamic Max Render Distance`):**
+  * Giá trị thấp nhất: **`1` Chunk (`32m`)** dành cho máy cấu hình yếu.
+  * Giá trị tối đa: Tự động tính theo bán kính thực tế của Vùng bản đồ hiện tại (`ceil(region_radius / 32.0)`), với **trần an toàn phần cứng tối đa là `16` Chunks (`512m` bán kính / hơn `1km` đường kính)** để không gây tràn RAM (OOM) trên điện thoại.
+  * **HLOD Chân Trời (`Distant Landmark Proxy`):** Các ngọn núi khổng lồ hoặc tháp cao nằm xa hơn `512m` (ngoài tầm của Chunk) dùng mô hình siêu nhẹ (`HLOD` dưới 300 đa giác) luôn hiển thị ở đường chân trời để tạo cảm giác thế giới rộng vô tận.
+* **Culling Độ Cao Khi Bay (`Dynamic Altitude Culling`):**
+  * Khi người chơi kích hoạt **Hệ thống Bay / Ngự Kiếm** và bay lên độ cao lớn (`altitude_above_ground > 25.0m`), hệ thống tự động ẩn các lớp `MultiMesh` chi tiết nhỏ sát mặt đất (thảm cỏ li ti, đá vụn nhỏ) vì từ trên cao không nhìn thấy, giúp giữ vững `60/90/120 FPS` khi nhìn toàn cảnh từ trên trời.
+
+### 1.2. Tầng 2 — Tự Động Ẩn Vật Thể Nằm Sau Lưng Camera (`Frustum & Back-Camera Culling`)
+* Các cụm cảnh vật động, Props và Quái vật gắn **`VisibleOnScreenNotifier3D`** (kèm hộp bao `AABB` khớp kích thước thực).
+* **Khi trượt ra sau lưng Camera (`screen_exited`):**
+  * Tắt cập nhật xương hoạt ảnh (`AnimationTree.active = false`).
+  * Giảm tần suất cập nhật AI từ `60Hz` xuống **`5Hz`** (chỉ kiểm tra khoảng cách di chuyển cơ bản).
+  * Tắt các hiệu ứng hạt phụ trợ trên người thực thể đó.
+* **Khi quay lại góc nhìn Camera (`screen_entered`):** Khôi phục ngay lập tức `AnimationTree.active = true` và AI `60Hz`.
+
+### 1.3. Tầng 3 — Tự Động Ẩn Vật Thể Bị Che Khuất Phía Trước (`Occlusion Culling`)
+* Kích hoạt `rendering/occlusion_culling/use_occlusion_culling = true` trong `project.godot`.
+* Lồng ghép các nút **`OccluderInstance3D`** (`BoxOccluder3D` / `PolygonOccluder3D`) bên trong các vách núi, tường thành, tòa nhà lớn để GPU loại bỏ 100% Draw Calls của các đối tượng nằm phía sau vật cản.
+
+---
+
+## 2. HỆ THỐNG QUẢN LÝ `MULTIMESH` TỰ ĐỘNG (`GPU INSTANCING`)
+
+1. **Rải Cảnh Quan & Địa Hình Tự Động (`ProceduralMultiMeshScatter`):**
+   * Gom toàn bộ cây cối, bụi cỏ, đá vụn cùng loại vào các **`MultiMeshInstance3D`** phân theo từng ô lưới `32.0m x 32.0m` và gắn thẻ loại chi tiết (`DETAIL_GRASS`, `DETAIL_ROCK`, `DETAIL_TREE`) để hỗ trợ Altitude Culling khi bay.
+   * Dựa trên độ cao `Y` và pháp tuyến địa hình (`Normal`), tự động rải cỏ ở đất bằng (`normal.y > 0.85`), rải đá ở vách dốc (`normal.y <= 0.85`), xoay ngẫu nhiên quanh trục `Y` và biến thiên tỷ lệ (`0.8x` – `1.25x`), chỉ tốn **1 Draw Call** cho hàng ngàn vật thể.
+2. **Quản Lý Đàn Quái Số Lượng Lớn Bằng `MultiMesh` (`SwarmMultiMeshController`):**
+   * Các bầy sinh vật số lượng lớn (50–200 con) dùng `MultiMeshInstance3D` kết hợp **Vertex Animation Texture (VAT)** trong Shader; toàn bộ chuyển động được tính trên GPU qua `instance_custom` (`frame_offset`, `anim_state`), chỉ tốn **1 Draw Call duy nhất**.
+
+---
+
+## 3. MÃ NGUỒN PRODUCTION: `SpatialCullingSubsystem` & `PSOPrewarmer`
+
+### 3.1. `res://source/engine/spatial/spatial_culling_subsystem.gd`
+```gdscript
+class_name SpatialCullingSubsystem
+extends EngineSubsystem
+
+const CHUNK_SIZE: float = 32.0
+const HARD_MAX_CHUNKS: int = 16
+
+var _buckets: Dictionary[Vector2i, Array] = {}
+var _micro_detail_nodes: Array[Node3D] = []
+var _visible_cells: Dictionary[Vector2i, bool] = {}
+var _last_center_cell: Vector2i = Vector2i(999999, 999999)
+var _region_max_chunks: int = 8
+var _micro_details_hidden_by_altitude: bool = false
+
+func set_region_world_radius(world_radius_meters: float) -> void:
+	var calculated: int = int(ceilf(world_radius_meters / CHUNK_SIZE))
+	_region_max_chunks = clampi(calculated, 1, HARD_MAX_CHUNKS)
+
+func get_effective_max_chunks() -> int:
+	return _region_max_chunks
+
+func register_visual(visual_node: Node3D, world_pos: Vector3, is_micro_ground_detail: bool = false) -> Vector2i:
+	var cell: Vector2i = world_to_cell(world_pos)
+	if not _buckets.has(cell):
+		var list: Array[Node3D] = []
+		_buckets[cell] = list
+	_buckets[cell].append(visual_node)
+	if is_micro_ground_detail:
+		_micro_detail_nodes.append(visual_node)
+	_apply_node_state(visual_node, _visible_cells.has(cell), is_micro_ground_detail)
+	return cell
+
+func relocate_dynamic_visual(visual_node: Node3D, old_cell: Vector2i, new_pos: Vector3) -> Vector2i:
+	var new_cell: Vector2i = world_to_cell(new_pos)
+	if old_cell == new_cell:
+		return old_cell
+	if _buckets.has(old_cell):
+		_buckets[old_cell].erase(visual_node)
+	if not _buckets.has(new_cell):
+		var list: Array[Node3D] = []
+		_buckets[new_cell] = list
+	_buckets[new_cell].append(visual_node)
+	_apply_node_state(visual_node, _visible_cells.has(new_cell), false)
+	return new_cell
+
+func update_culling_window(player_pos: Vector3, requested_chunks: int, altitude_above_ground: float = 0.0, force_refresh: bool = false) -> void:
+	var hide_micro: bool = altitude_above_ground > 25.0
+	if hide_micro != _micro_details_hidden_by_altitude:
+		_micro_details_hidden_by_altitude = hide_micro
+		force_refresh = true
+
+	var center: Vector2i = world_to_cell(player_pos)
+	if center == _last_center_cell and not force_refresh:
+		return
+	_last_center_cell = center
+
+	var radius: int = clampi(requested_chunks, 1, _region_max_chunks)
+	var radius_sq: int = radius * radius + 1
+	var target_cells: Dictionary[Vector2i, bool] = {}
+
+	for dx: int in range(-radius, radius + 1):
+		for dz: int in range(-radius, radius + 1):
+			if (dx * dx + dz * dz) <= radius_sq:
+				target_cells[Vector2i(center.x + dx, center.y + dz)] = true
+
+	for old_cell: Vector2i in _visible_cells.keys():
+		if not target_cells.has(old_cell):
+			_set_cell_active(old_cell, false)
+			_visible_cells.erase(old_cell)
+
+	for new_cell: Vector2i in target_cells.keys():
+		if not _visible_cells.has(new_cell) or force_refresh:
+			_set_cell_active(new_cell, true)
+			_visible_cells[new_cell] = true
+
+func world_to_cell(world_pos: Vector3) -> Vector2i:
+	return Vector2i(
+		int(floorf(world_pos.x / CHUNK_SIZE)),
+		int(floorf(world_pos.z / CHUNK_SIZE))
+	)
+
+func _set_cell_active(cell: Vector2i, active: bool) -> void:
+	if not _buckets.has(cell):
+		return
+	var nodes: Array = _buckets[cell]
+	for node: Node3D in nodes:
+		if is_instance_valid(node):
+			var is_micro: bool = _micro_detail_nodes.has(node)
+			_apply_node_state(node, active, is_micro)
+
+func _apply_node_state(node: Node3D, in_range: bool, is_micro: bool) -> void:
+	var final_visible: bool = in_range
+	if is_micro and _micro_details_hidden_by_altitude:
+		final_visible = false
+	if node.visible == final_visible:
+		return
+	node.visible = final_visible
+	node.process_mode = Node.PROCESS_MODE_INHERIT if final_visible else Node.PROCESS_MODE_DISABLED
+
+func clear_region_buckets() -> void:
+	_buckets.clear()
+	_micro_detail_nodes.clear()
+	_visible_cells.clear()
+	_last_center_cell = Vector2i(999999, 999999)
+```
+
+---
+
+## 4. MÃ NGUỒN PRODUCTION: `PSOPrewarmer` & 3 SHADERS MOBILE
+
+### 4.1. `res://source/engine/rendering/pso_prewarmer.gd` (Biên Dịch Trước 100% Shaders Lúc Boot)
+```gdscript
+class_name PSOPrewarmer
+extends EngineSubsystem
+
+func prewarm_materials(materials: Array[Material]) -> void:
+	if materials.is_empty():
+		return
+	var staging_root: Node3D = Node3D.new()
+	staging_root.name = &"ShaderPrewarmStaging"
+	add_child(staging_root)
+
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2(0.1, 0.1)
+
+	for i: int in range(materials.size()):
+		var mat: Material = materials[i]
+		if mat == null:
+			continue
+		var mesh_inst: MeshInstance3D = MeshInstance3D.new()
+		mesh_inst.mesh = quad
+		mesh_inst.material_override = mat
+		mesh_inst.position = Vector3(float(i) * 0.2, -500.0, 0.0)
+		staging_root.add_child(mesh_inst)
+
+	await get_tree().process_frame
+	await get_tree().process_frame
+	staging_root.queue_free()
+```
+
+### 4.2. `res://content/shaders/toon_mobile.gdshader` (Cel-Shading 2 Nấc + Hit Flash + Trạng Thái Băng)
+```glsl
+shader_type spatial;
+render_mode cull_back, diffuse_toon, specular_toon;
+
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap;
+uniform vec4 tint_color : source_color = vec4(1.0, 1.0, 1.0, 1.0);
+uniform vec4 rim_color : source_color = vec4(0.85, 0.92, 1.0, 1.0);
+uniform float rim_power : hint_range(1.0, 8.0) = 3.5;
+
+instance uniform float hit_flash : hint_range(0.0, 1.0) = 0.0;
+instance uniform float freeze_amount : hint_range(0.0, 1.0) = 0.0;
+
+void fragment() {
+	vec4 tex = texture(albedo_tex, UV) * tint_color;
+	vec3 base_col = tex.rgb;
+
+	float ndotv = 1.0 - max(dot(NORMAL, VIEW), 0.0);
+	float rim = pow(ndotv, rim_power);
+	base_col += rim_color.rgb * rim * 0.35;
+
+	// Hiệu ứng đóng băng toàn thân
+	vec3 ice_tint = vec3(0.45, 0.82, 1.0);
+	base_col = mix(base_col, mix(base_col, ice_tint, 0.65) + vec3(0.15), freeze_amount);
+
+	// Hiệu ứng nháy trắng khi trúng đòn
+	base_col = mix(base_col, vec3(1.0, 0.96, 0.9), hit_flash);
+
+	ALBEDO = base_col;
+	ROUGHNESS = mix(0.75, 0.2, freeze_amount);
+}
+
+void light() {
+	float ndotl = dot(NORMAL, LIGHT);
+	float toon_step = smoothstep(0.42, 0.52, ndotl);
+	DIFFUSE_LIGHT += ALBEDO * LIGHT_COLOR * ATTENUATION * mix(0.45, 1.0, toon_step);
+}
+```
+
+### 4.3. `res://content/shaders/vegetation_wind.gdshader` (Gió Thực Vật MultiMesh 1 Draw Call)
+```glsl
+shader_type spatial;
+render_mode cull_disabled, diffuse_toon;
+
+uniform sampler2D leaf_tex : source_color, filter_linear_mipmap;
+uniform float alpha_cutoff : hint_range(0.0, 1.0) = 0.45;
+uniform float sway_speed : hint_range(0.5, 6.0) = 2.4;
+
+global uniform float wind_strength;
+global uniform vec2 wind_direction;
+
+void vertex() {
+	vec3 world_origin = MODEL_MATRIX[3].xyz;
+	float weight = clamp(1.0 - UV.y, 0.0, 1.0);
+	float phase = TIME * sway_speed + world_origin.x * 0.45 + world_origin.z * 0.45;
+	float wave = sin(phase) * wind_strength * weight * 0.35;
+	VERTEX.x += wind_direction.x * wave;
+	VERTEX.z += wind_direction.y * wave;
+}
+
+void fragment() {
+	vec4 tex = texture(leaf_tex, UV);
+	if (tex.a < alpha_cutoff) {
+		discard;
+	}
+	ALBEDO = tex.rgb;
+	ROUGHNESS = 0.85;
+}
+```
+
+### 4.4. `res://content/shaders/stylized_water.gdshader` (Mặt Nước & Bọt Bờ Tối Ưu Mobile)
+```glsl
+shader_type spatial;
+render_mode cull_back, blend_mix;
+
+uniform sampler2D DEPTH_TEXTURE : hint_depth_texture, filter_linear_mipmap;
+uniform sampler2D normal_map_a : hint_normal, filter_linear_mipmap;
+uniform sampler2D normal_map_b : hint_normal, filter_linear_mipmap;
+
+uniform vec4 shallow_color : source_color = vec4(0.18, 0.68, 0.78, 0.78);
+uniform vec4 deep_color : source_color = vec4(0.04, 0.24, 0.42, 0.94);
+uniform vec4 foam_color : source_color = vec4(0.95, 0.98, 1.0, 0.92);
+uniform float foam_depth_threshold : hint_range(0.1, 3.0) = 0.85;
+
+void fragment() {
+	vec2 uv_a = UV * 6.0 + vec2(TIME * 0.025, TIME * 0.018);
+	vec2 uv_b = UV * 6.0 + vec2(-TIME * 0.018, TIME * 0.024);
+	vec3 n_a = texture(normal_map_a, uv_a).rgb;
+	vec3 n_b = texture(normal_map_b, uv_b).rgb;
+	NORMAL_MAP = normalize(mix(n_a, n_b, 0.5));
+
+	float raw_depth = texture(DEPTH_TEXTURE, SCREEN_UV).r;
+	vec3 ndc = vec3(SCREEN_UV * 2.0 - 1.0, raw_depth);
+	vec4 view_pos = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
+	view_pos.xyz /= view_pos.w;
+	float water_depth = max(0.0, VERTEX.z - view_pos.z);
+
+	float depth_factor = clamp(water_depth / 4.0, 0.0, 1.0);
+	vec4 water_col = mix(shallow_color, deep_color, depth_factor);
+	float foam_mask = 1.0 - smoothstep(0.0, foam_depth_threshold, water_depth);
+
+	ALBEDO = mix(water_col.rgb, foam_color.rgb, foam_mask * foam_color.a);
+	ALPHA = clamp(water_col.a + foam_mask * 0.25, 0.0, 1.0);
+	ROUGHNESS = 0.12;
+	SPECULAR = 0.65;
+}
+```
+
+
+================================================================================
+# TDD-04: FAIL-SAFE LIVEOPS CDN & 2-TIER DATA LOCALIZATION PIPELINE
+**DOCUMENT ID:** `TDD-04` | **MODULE PATHS:** `res://source/engine/live_ops/`, `source/gameplay/data/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`
+
+> **CHỈ THỊ KỸ THUẬT CHO AI:** Hạ tầng cập nhật nóng (Hot-Update) và cổng thông tin Web tĩnh vận hành trên **Cloudflare Pages + GitHub Pages** với chi phí bằng 0, tuân thủ 3 nguyên tắc tuyệt đối: **Fail-Safe (không bao giờ treo hay chặn game khi mất mạng, tắt tính năng hoặc thiếu file `.pck`)**, **Zero-Coupling (thay đổi tên miền Web hoặc Storage chỉ cần sửa 1 file JSON)**, và **Rolling Single File (luôn giữ duy nhất 1 file `.pck` trên máy người chơi)**.
+
+---
+
+## 1. HẠ TẦNG WEB TĨNH & HOT-UPDATE (`res://source/engine/live_ops/`)
+
+### 1.1. Tách Biệt Cấu Hình Tuyệt Đối (`res://content/schemas/live_ops_config.json`)
+Toàn bộ công tắc điều khiển và đường dẫn mạng của trò chơi được cô lập hoàn toàn vào một tệp JSON duy nhất. Khi nhà phát triển muốn tắt tính năng cập nhật nóng, đổi tên miền Cloudflare Pages, chuyển sang GitHub Pages, hoặc đổi kho lưu trữ file `.pck` (Cloudflare R2, AWS S3, GitHub Releases...), **chỉ cần chỉnh sửa tệp JSON này**, không đụng chạm bất kỳ dòng code nào:
+
+```json
+{
+  "hot_update_enabled": true,
+  "request_timeout_sec": 4.0,
+  "primary_manifest_url": "https://pages.dev",
+  "fallback_manifest_url": "https://github.io",
+  "portal_home_url": "https://pages.dev",
+  "portal_wiki_url": "https://pages.dev",
+  "portal_guide_url": "https://pages.dev"
+}
+```
+
+### 1.2. Cấu Trúc Tệp Điều Khiển Trên Web Tĩnh (`version.json`)
+```json
+{
+  "has_active_patch": true,
+  "patch_version": 1,
+  "patch_url": "https://pages.dev",
+  "patch_sha256": "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+  "patch_size_bytes": 3845120
+}
+```
+
+### 1.3. Quy Trình `LiveOpsSubsystem` (`res://source/engine/live_ops/live_ops_subsystem.gd`)
+```gdscript
+class_name LiveOpsSubsystem
+extends EngineSubsystem
+
+signal status_changed(status_text: String)
+
+const CONFIG_PATH: String = "res://content/schemas/live_ops_config.json"
+const PATCH_DIR: String = "user://patches/"
+const ACTIVE_PCK_PATH: String = "user://patches/active_patch.pck"
+const TEMP_PCK_PATH: String = "user://patches/download.tmp"
+const LOCAL_MANIFEST_PATH: String = "user://patches/manifest.json"
+
+var _config: Dictionary = {}
+
+func execute_boot_patch_check() -> bool:
+	_load_config()
+	_verify_and_mount_local_patch()
+
+	var enabled: bool = bool(_config.get("hot_update_enabled", false))
+	var primary_url: String = str(_config.get("primary_manifest_url", "")).strip_edges()
+	var fallback_url: String = str(_config.get("fallback_manifest_url", "")).strip_edges()
+
+	if not enabled or (primary_url.is_empty() and fallback_url.is_empty()):
+		return false
+
+	status_changed.emit("Đang kiểm tra bản cập nhật dữ liệu...")
+	var timeout: float = float(_config.get("request_timeout_sec", 4.0))
+
+	var manifest: Dictionary = await _fetch_json(primary_url, timeout)
+	if manifest.is_empty() and not fallback_url.is_empty():
+		manifest = await _fetch_json(fallback_url, timeout)
+
+	# Fail-Safe: Offline, lỗi server hoặc chưa có manifest -> Vào game bình thường
+	if manifest.is_empty():
+		return false
+
+	var has_patch: bool = bool(manifest.get("has_active_patch", false))
+	var remote_ver: int = int(manifest.get("patch_version", 0))
+	var patch_url: String = str(manifest.get("patch_url", "")).strip_edges()
+	var expected_sha256: String = str(manifest.get("patch_sha256", "")).strip_edges().to_lower()
+
+	if not has_patch or patch_url.is_empty() or expected_sha256.is_empty():
+		return false
+
+	if remote_ver <= _get_local_version() and FileAccess.file_exists(ACTIVE_PCK_PATH):
+		return false
+
+	status_changed.emit("Đang tải gói cập nhật mới...")
+	var ok: bool = await _download_to_disk(patch_url, TEMP_PCK_PATH, timeout * 6.0)
+	if not ok:
+		_remove_if_exists(TEMP_PCK_PATH)
+		return false
+
+	if _compute_sha256(TEMP_PCK_PATH) != expected_sha256:
+		_remove_if_exists(TEMP_PCK_PATH)
+		return false
+
+	# Rolling Single File: Xóa sạch bản cũ, thay thế nguyên tử bằng duy nhất 1 file mới
+	_remove_if_exists(ACTIVE_PCK_PATH)
+	DirAccess.rename_absolute(TEMP_PCK_PATH, ACTIVE_PCK_PATH)
+	_save_local_manifest(remote_ver, expected_sha256)
+
+	return ProjectSettings.load_resource_pack(ACTIVE_PCK_PATH, true)
+
+func open_portal_page(page_key: String) -> void:
+	if _config.is_empty():
+		_load_config()
+	var target_url: String = str(_config.get(page_key, "")).strip_edges()
+	if not target_url.is_empty():
+		OS.shell_open(target_url)
+
+func _load_config() -> void:
+	if not FileAccess.file_exists(CONFIG_PATH):
+		_config = {"hot_update_enabled": false}
+		return
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(CONFIG_PATH))
+	if parsed is Dictionary:
+		_config = parsed
+
+func _verify_and_mount_local_patch() -> void:
+	if not DirAccess.dir_exists_absolute(PATCH_DIR):
+		DirAccess.make_dir_recursive_absolute(PATCH_DIR)
+	if not FileAccess.file_exists(ACTIVE_PCK_PATH):
+		return
+	var expected: String = _get_local_sha256()
+	if expected.is_empty() or _compute_sha256(ACTIVE_PCK_PATH) != expected:
+		_remove_if_exists(ACTIVE_PCK_PATH)
+		_remove_if_exists(LOCAL_MANIFEST_PATH)
+		return
+	ProjectSettings.load_resource_pack(ACTIVE_PCK_PATH, true)
+
+func _fetch_json(url: String, timeout: float) -> Dictionary:
+	if url.is_empty():
+		return {}
+	var http: HTTPRequest = HTTPRequest.new()
+	http.timeout = timeout
+	add_child(http)
+	if http.request(url) != OK:
+		http.queue_free()
+		return {}
+	var res: Array = await http.request_completed
+	http.queue_free()
+	if int(res) != 200 or (res as PackedByteArray).is_empty():
+		return {}
+	var parsed: Variant = JSON.parse_string((res as PackedByteArray).get_string_from_utf8())
+	return parsed if parsed is Dictionary else {}
+
+func _download_to_disk(url: String, dest: String, timeout: float) -> bool:
+	var http: HTTPRequest = HTTPRequest.new()
+	http.timeout = timeout
+	http.download_file = dest
+	add_child(http)
+	if http.request(url) != OK:
+		http.queue_free()
+		return false
+	var res: Array = await http.request_completed
+	http.queue_free()
+	return int(res) == 200 and FileAccess.file_exists(dest)
+
+func _compute_sha256(path: String) -> String:
+	var file: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return ""
+	var ctx: HashingContext = HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	while file.get_position() < file.get_length():
+		ctx.update(file.get_buffer(65536))
+	file.close()
+	return ctx.finish().hex_encode().to_lower()
+
+func _get_local_version() -> int:
+	if not FileAccess.file_exists(LOCAL_MANIFEST_PATH):
+		return 0
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(LOCAL_MANIFEST_PATH))
+	return int(parsed.get("patch_version", 0)) if parsed is Dictionary else 0
+
+func _get_local_sha256() -> String:
+	if not FileAccess.file_exists(LOCAL_MANIFEST_PATH):
+		return ""
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(LOCAL_MANIFEST_PATH))
+	return str(parsed.get("patch_sha256", "")).to_lower() if parsed is Dictionary else ""
+
+func _save_local_manifest(ver: int, sha: String) -> void:
+	var f: FileAccess = FileAccess.open(LOCAL_MANIFEST_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify({"patch_version": ver, "patch_sha256": sha}))
+		f.close()
+
+func _remove_if_exists(path: String) -> void:
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+```
+
+---
+
+## 2. QUY TRÌNH DỮ LIỆU EXCEL -> JSON & ĐA NGÔN NGỮ 2 TẦNG
+
+1. **Dữ liệu số học (`Excel .xlsx` -> `JSON` trong `res://content/schemas/`):**
+   * Game Designer nhập liệu trên Excel/Google Sheets và xuất ra các tệp JSON chuẩn hóa (`items.json`, `skills.json`, `species.json`, `actors.json`, `mounts.json`, `companions.json`, `status_effects.json`).
+   * `CatalogSubsystem` nạp toàn bộ JSON vào RAM 1 lần lúc Boot với khóa `StringName` (`O(1)` lookup).
+2. **Đa ngôn ngữ 2 tầng (`res://content/locales/<lang>/`):**
+   * **Tầng 1 — Chuỗi ngắn (`.po` GNU Gettext):** Đặt tại `strings/ui_hud.po` và `strings/catalog.po`. Viết thuần văn bản trên GitHub Web hoặc Notepad. Lúc Boot chỉ nạp duy nhất ngôn ngữ hiện tại vào `TranslationServer` C++.
+   * **Tầng 2 — Văn bản dài (`.bbcode`):** Đặt tại `lore/items/*.bbcode` và `lore/quests/*.bbcode`. **Không nạp lúc Boot**, chỉ đọc file vài KB lên `RichTextLabel` khi người chơi bấm xem truyền thuyết vật phẩm/nhiệm vụ và giải phóng ngay khi đóng bảng.
+
+
+================================================================================
+# GDD-01: GROUND LOCOMOTION, MOBILITY SKILLS & MODULAR GYRO FLIGHT
+**DOCUMENT ID:** `GDD-01` | **MODULE PATHS:** `res://source/gameplay/movement/`, `source/gameplay/actors/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`, `TDD-03`
+
+> **CHỈ THỊ THIẾT KẾ CHO AI:** Tài liệu này quy định kiến trúc vận động mặt đất và hệ thống bay 3D theo chuẩn **Component-Based Architecture (Tính tái sử dụng tối đa)**. Hệ thống Bay (`FlightCapabilityComponent`) **KHÔNG ĐƯỢC GẮN CHẾT** vào nhân vật chính hay bất kỳ thực thể cố định nào; nó là một thành phần độc lập có thể gắn cho Phi kiếm, Phi thuyền, Pháp khí, Thú cưng/Linh sủng hoặc các loài sinh vật hệ Phi hành (`AERIAL`). Đồng thời, di chuyển thông thường **KHÔNG** có khung hình bất tử — người chơi né đòn bằng trình độ điều khiển thực chiến hoặc bằng các Kỹ năng Di chuyển chủ động (Lướt/Lăn/Dịch chuyển).
+
+---
+
+## 1. HỆ THỐNG DI CHUYỂN MẶT ĐẤT & KỸ NĂNG LƯỚT/LĂN (`GROUND LOCOMOTION`)
+
+### 1.1. Tách Biệt Di Chuyển Thuần Túy & Kỹ Năng Di Chuyển (`Mobility Skills`)
+1. **Di Chuyển Thông Thường (`GroundLocomotionController`):**
+   * Xử lý chạy bộ (`Walk / Run`), chạy nhanh (`Sprint`), nhảy (`Jump`) và xoay hướng mượt bằng nội suy góc (`lerp_angle`).
+   * **Không có khung hình bất tử (No Free I-Frames):** Người chơi né đòn đánh của kẻ địch bằng cách quan sát dấu hiệu cảnh báo đòn đánh (`Telegraphing`), hủy pha thu chiêu (`Recovery Cancel`) và điều khiển nhân vật chạy ra khỏi vùng ảnh hưởng (`Hitbox`).
+2. **Kỹ Năng Di Chuyển Chủ Động (`Mobility Skills` trong `skills.json`):**
+   * Các động tác như **Lướt nhanh (`Dash`)**, **Lăn lộn (`Roll`)**, **Nhảy lùi (`Backstep`)**, hoặc **Dịch chuyển ngắn (`Blink`)** là các kỹ năng thực thụ cấu hình qua dữ liệu chứ không gán cứng một kiểu cho mọi nhân vật:
+     * Tiêu hao Thể lực (`stamina_cost`, ví dụ `20.0`) và có thời gian hồi chiêu (`cooldown_sec`, ví dụ `1.2s`).
+     * Chỉ cấp khung hình bất tử (`invulnerability_sec`) nếu kỹ năng đó được định nghĩa thuộc tính này trong `skills.json` (ví dụ: *Lăn lộn* có `0.20s` bất tử, trong khi *Lướt nhanh* chỉ tăng tốc độ vượt địa hình).
+     * Khi sang tựa game mới hoặc đổi loại vũ khí, chỉ cần đổi `mobility_skill_id` của nhân vật là toàn bộ động tác và thông số lướt/lăn thay đổi theo.
+
+---
+
+## 2. HỆ THỐNG BAY ĐỘC LẬP (`MODULAR FLIGHT CAPABILITY SYSTEM`)
+
+### 2.1. Kiến Trúc Thành Phần Cắm-Và-Chạy (`FlightCapabilityComponent`)
+* **Nguyên tắc tái sử dụng:** `FlightCapabilityComponent` (`res://source/gameplay/movement/flight_capability_component.gd`) là một Node thành phần độc lập có thể gắn vào bất kỳ thực thể 3D nào có năng lực bay trong dữ liệu (`mounts.json` hoặc `species.json`):
+  * **Phi kiếm (`SWORD_MOUNT`):** Tháo thanh kiếm từ `BackSocket` của nhân vật, phóng to theo tỷ lệ `mount_scale` (ví dụ `1.35x`), gắn vào `FootMountSocket` dưới chân và chuyển nhân vật sang tư thế đứng ngự kiếm.
+  * **Pháp khí (`ARTIFACT_MOUNT`):** Triệu hồi đài sen, hồ lô, hoặc quạt thần từ `CompanionPool` đặt dưới chân nhân vật.
+  * **Thú cưng / Linh sủng (`BEAST_MOUNT`):** Phóng to mô hình Thú cưng/Linh sủng có thuộc tính `can_fly: true` và gắn nhân vật vào điểm neo `SaddleMountSocket`.
+  * **Phi thuyền (`AIRSHIP_MOUNT`):** Triệu hồi thuyền bay và chuyển Camera ra góc nhìn bao quát rộng hơn (`fov = 75.0`).
+  * **Sinh vật tự nhiên hệ Phi hành (`AERIAL` Species):** Dùng chung chính Component này để điều khiển quỹ đạo bay của các loài quái vật biết bay (Chim ưng, Rồng, Yêu linh).
+
+### 2.2. Điều Khiển Bay 3D Bằng Cảm Biến Con Quay (`Gyroscope Camera Flight`)
+* **Cơ Chế Lái Chân Thực Mọi Góc Nhìn:**
+  * Ngay tại khung hình người chơi bấm nút kích hoạt **Bay (`TAKE_OFF`)**, hệ thống ghi nhận vector trọng lực/tư thế cầm điện thoại hiện tại làm **Góc Chuẩn Cân Bằng (`_neutral_pitch`, `_neutral_roll`)** (tự động hiệu chỉnh để người chơi dù đang ngồi, đứng hay nằm đều bay thoải mái không mỏi cổ tay).
+  * **Nghiêng máy lên / xuống (`Pitch`):** Điều khiển trực tiếp góc ngóc đầu bay lên trời hoặc lao vút xuống đất theo hướng Camera đang nhìn.
+  * **Nghiêng máy trái / phải (`Roll / Yaw`):** Lượn vòng bo cua mượt mà trên không trung; Joystick trái giữ vai trò điều tiết tiến/lùi và di chuyển ngang.
+  * **Chế độ dự phòng (Fallback):** Nếu thiết bị không có cảm biến Gyroscope hoặc người chơi tắt tùy chọn `Flight Gyroscope` trong `SettingsPanel`, hệ thống tự động chuyển sang điều khiển hướng bay theo góc xoay Camera khi vuốt màn hình.
+* **Quản Lý Năng Lượng Bay & Hạ Cánh An Toàn:**
+  * Bay bình thường tiêu hao nhẹ Linh Lực / Thể Lực bay (`flight_energy`); bấm nút **Tăng Tốc (`Boost`)** sẽ bứt tốc độ cao kèm hiệu ứng xé gió từ `VFXPool`.
+  * Khi cạn năng lượng bay, thực thể không rơi tự do gây chết oan mà tự động chuyển sang trạng thái **Lướt Hạ Cánh An Toàn (`Safe Glide`)** từ từ đáp xuống mặt đất.
+  * Khi đạt độ cao `> 25.0m` so với mặt đất, tự động thông báo cho `SpatialCullingSubsystem` (TDD-03) ẩn các cụm cỏ nhỏ dưới đất để giữ vững `60/90/120 FPS`.
+
+---
+
+## 3. MÃ NGUỒN PRODUCTION: `FlightCapabilityComponent`
+
+```gdscript
+# res://source/gameplay/movement/flight_capability_component.gd
+class_name FlightCapabilityComponent
+extends Node
+
+signal flight_state_changed(is_flying: bool)
+signal flight_energy_updated(current: float, max_val: float)
+
+@export var base_flight_speed: float = 18.0
+@export var boost_speed_multiplier: float = 1.85
+@export var turn_responsiveness: float = 4.5
+@export var max_flight_energy: float = 100.0
+@export var energy_drain_per_sec: float = 3.0
+@export var boost_drain_per_sec: float = 14.0
+@export var energy_regen_per_sec: float = 18.0
+
+var is_flying: bool = false
+var is_boosting: bool = false
+var current_energy: float = 100.0
+var _neutral_gravity: Vector3 = Vector3(0.0, -1.0, 0.0)
+var _current_pitch_rad: float = 0.0
+var _current_yaw_rad: float = 0.0
+
+func calibrate_neutral_pose() -> void:
+	var grav: Vector3 = Input.get_gravity()
+	if grav.length_squared() > 0.01:
+		_neutral_gravity = grav.normalized()
+
+func toggle_flight(initial_yaw: float) -> bool:
+	if not is_flying and current_energy < 15.0:
+		return false
+	is_flying = not is_flying
+	is_boosting = false
+	if is_flying:
+		_current_yaw_rad = initial_yaw
+		_current_pitch_rad = 0.15
+		calibrate_neutral_pose()
+	flight_state_changed.emit(is_flying)
+	return is_flying
+
+func compute_flight_velocity(delta: float, move_input: Vector2, camera_yaw: float, use_gyro: bool, gyro_sensitivity: float) -> Vector3:
+	if not is_flying:
+		current_energy = minf(max_flight_energy, current_energy + energy_regen_per_sec * delta)
+		flight_energy_updated.emit(current_energy, max_flight_energy)
+		return Vector3.ZERO
+
+	var drain: float = boost_drain_per_sec if is_boosting else energy_drain_per_sec
+	current_energy = maxf(0.0, current_energy - drain * delta)
+	flight_energy_updated.emit(current_energy, max_flight_energy)
+
+	# Hết năng lượng -> Chuyển sang Lướt hạ cánh an toàn (Safe Glide)
+	if current_energy <= 0.0:
+		is_boosting = false
+		var glide_forward: Vector3 = Vector3(-sin(_current_yaw_rad), -0.35, -cos(_current_yaw_rad)).normalized()
+		return glide_forward * (base_flight_speed * 0.65)
+
+	if use_gyro:
+		var raw_gyro: Vector3 = Input.get_gyroscope()
+		_current_pitch_rad = clampf(_current_pitch_rad + raw_gyro.x * gyro_sensitivity * delta, -1.15, 1.15)
+		_current_yaw_rad += raw_gyro.y * gyro_sensitivity * delta
+	else:
+		_current_yaw_rad = lerp_angle(_current_yaw_rad, camera_yaw, turn_responsiveness * delta)
+
+	var forward_dir: Vector3 = Vector3(
+		-sin(_current_yaw_rad) * cos(_current_pitch_rad),
+		sin(_current_pitch_rad),
+		-cos(_current_yaw_rad) * cos(_current_pitch_rad)
+	).normalized()
+
+	var right_dir: Vector3 = Vector3(cos(_current_yaw_rad), 0.0, -sin(_current_yaw_rad))
+	var wish_dir: Vector3 = (forward_dir * maxf(0.25, -move_input.y) + right_dir * move_input.x).normalized()
+	var final_speed: float = base_flight_speed * (boost_speed_multiplier if is_boosting else 1.0)
+	return wish_dir * final_speed
+```
+
+
+================================================================================
+# GDD-02: DATA-DRIVEN COMBAT, SPECIES TAXONOMY & ENEMY AI
+**DOCUMENT ID:** `GDD-02` | **MODULE PATHS:** `res://source/gameplay/combat/`, `source/gameplay/actors/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`, `TDD-03`, `GDD-01`
+
+> **CHỈ THỊ THIẾT KẾ CHO AI:** Toàn bộ hệ thống chiến đấu và quái vật phải tuân thủ kiến trúc **Data-Driven & Component-Based**. Nghiêm cấm viết cứng (hardcode) số hit combo, logic đỡ đòn hay hành vi bay của quái trong mã nguồn. Mọi sinh vật bắt buộc phân loại theo **Loài (`SpeciesType`) & Miền Vận Động (`LocomotionDomain`)** để ngăn chặn tuyệt đối việc quái vật hệ đất tự ý bay lên trời.
+
+---
+
+## 1. HỆ THỐNG CHIẾN ĐẤU HƯỚNG DỮ LIỆU (`DATA-DRIVEN COMBAT`)
+
+### 1.1. Đồ Thị Chuỗi Combo Không Code Chết (`Combo Graph` trong `skills.json`)
+* Tuyệt đối không dùng câu lệnh `if combo_index == 1 ... elif combo_index == 2` trong code.
+* Mỗi đòn đánh là một Node dữ liệu độc lập trong `skills.json` liên kết qua khóa `next_combo_id` và `counter_skill_id`:
+  ```json
+  {
+    "atk_01": {
+      "next_combo_id": "atk_02",
+      "startup_sec": 0.12,
+      "active_sec": 0.10,
+      "recovery_sec": 0.24,
+      "damage_mult": 1.0,
+      "stamina_cost": 0.0,
+      "vfx_id": "vfx_slash_01",
+      "sfx_id": "sfx_swing_01",
+      "apply_status_id": ""
+    },
+    "atk_02": {
+      "next_combo_id": "",
+      "startup_sec": 0.15,
+      "active_sec": 0.12,
+      "recovery_sec": 0.30,
+      "damage_mult": 1.35,
+      "stamina_cost": 0.0,
+      "vfx_id": "vfx_slash_02",
+      "sfx_id": "sfx_swing_02",
+      "apply_status_id": "status_armor_break"
+    }
+  }
+  ```
+* **Tính tái sử dụng:** Đổi sang game mới cần 3, 5 hay 8 hit combo chỉ việc thêm dòng vào `skills.json` mà không cần sửa mã nguồn chiến đấu.
+
+### 1.2. Đỡ Đòn, Phản Đòn Chuẩn Thời Điểm (`Block & Perfect Parry`) & Bộ Đệm Lệnh (`Input Buffer`)
+1. **Input Buffering (`0.15s`):** Ghi nhận thao tác bấm nút trong `150ms` cuối của đòn đánh hiện tại để tự động thi triển ngay khung hình đầu tiên nhân vật thoát khỏi pha thu chiêu.
+2. **Đỡ Đòn Thường (`STATE_GUARD`):** Giữ nút phòng thủ để giảm `70%` sát thương nhận vào và trừ Thể lực (`Stamina`) tỷ lệ thuận với lực đánh của địch. Cạn Thể lực sẽ bị phá thế (`STATE_STAGGER`).
+3. **Phản Đòn Chuẩn Thời Điểm (`Perfect Parry — 0.15s`):**
+   * Bấm nút Phòng thủ trong vòng `0.15s` trước khi `Hitbox` của địch chạm vào `Hurtbox`.
+   * Vô hiệu hóa **`100%` sát thương**, không mất Thể lực, kích hoạt **Hit-Stop (`0.05s`)**, phát tia lửa vàng từ `VFXPool`, làm kẻ địch bị choáng (`STATE_STAGGER`) và mở khóa đòn phản công (`counter_skill_id`) trong `1.5s`.
+
+### 1.3. Hiển Thị Trạng Thái Bất Lợi Kép (`Status Effects` — Toàn Thân + Biểu Tượng)
+Mọi hiệu ứng bất lợi (`BURN`, `FREEZE`, `STUN`, `POISON`, `ARMOR_BREAK`) vận hành qua đối tượng tái sử dụng `StatusEffectInstance` và hiển thị trực quan bằng **2 lớp**:
+* **Lớp 1 — Hiệu ứng Toàn thân (`Shader & Socket VFX`):**
+  * `STUN` (Choáng): Gắn hiệu ứng vòng sao/vòng sáng xoay tròn từ `VFXPool` vào `HeadTopSocket` trên đỉnh đầu + nhân vật/Boss gục người xuống.
+  * `FREEZE` (Đóng băng): Bật `set_instance_shader_parameter(&"freeze_amount", 1.0)` phủ băng tinh thể toàn thân và khóa tạm thời `AnimationTree`.
+  * `BURN` / `POISON` (Thiêu đốt / Trúng độc): Gắn hạt lửa/khói độc từ `VFXPool` vào `ChestSocket` giữa thân.
+* **Lớp 2 — Biểu tượng Icon 2D:** Chỉ hiển thị hàng icon đếm ngược dưới thanh máu Boss/Mục tiêu đang khóa ở mép trên màn hình; không treo nhiều icon lên đầu quái thường để giữ màn hình sạch sẽ.
+
+---
+
+## 2. PHÂN LOẠI SINH VẬT & QUÁI VẬT THEO LOÀI (`SPECIES TAXONOMY`)
+
+Để ngăn chặn tuyệt đối việc AI lập trình sai khiến quái vật hệ đất tự ý bay lên trời, mọi sinh vật trong `species.json` bắt buộc khai báo `locomotion_domain` và danh sách `capabilities`:
+
+| Mã Loài (`SpeciesType`) | Miền Vận Động (`LocomotionDomain`) | Quy Tắc Vật Lý & Năng Lực Bắt Buộc |
+| :--- | :--- | :--- |
+| **`BEAST` / `HUMANOID` / `CONSTRUCT`** *(Thú, Nhân hình, Golem)* | `TERRESTRIAL` *(Mặt đất)* | Bắt buộc chịu trọng lực mặt đất (`is_on_floor()`), cấm gắn `FlightCapabilityComponent`, dừng lại trước vách vực sâu. |
+| **`AVIAN` / `DRAGON` / `SKY_SPIRIT`** *(Chim ưng, Rồng, Yêu linh cánh)* | `AERIAL` *(Phi hành)* | Được phép gắn `FlightCapabilityComponent`, tuần tra ở độ cao `preferred_altitude`, chỉ hạ cánh khi bị dính trạng thái `STUN` hoặc `FREEZE`. |
+| **`AQUATIC` / `AMPHIBIAN`** *(Thủy tộc, Lưỡng cư)* | `AMPHIBIOUS` *(Lưỡng cư)* | Di chuyển bình thường cả trên cạn lẫn dưới vùng mặt nước (`stylized_water`) mà không bị giảm tốc độ. |
+| **`WRAITH` / `ELEMENTAL`** *(Hồn ma, Tinh linh)* | `ETHEREAL` *(Phi vật thể)* | Lơ lửng cố định cách mặt đất `0.8m` (`hover_offset`), miễn nhiễm bẫy mặt đất nhưng bị giới hạn độ cao theo địa hình. |
+
+---
+
+## 3. TRÍ TUỆ NHÂN TẠO KẺ ĐỊCH (`ENEMY AI FSM`) & THOẠI NỔI (`COMBAT BARKS`)
+
+1. **Máy Trạng Thái Quái Vật (`EnemyBrain`):**
+   * `AI_PATROL`: Tuần tra quanh điểm neo (`spawn_anchor`) trong bán kính `8.0m`.
+   * `AI_PURSUIT`: Phát hiện Player trong tầm nhìn (`14.0m`) -> Tiếp cận đến tầm đánh. Nếu Player rời xa quá `24.0m` (`leash_radius`), ngừng đuổi, quay về vị trí cũ và hồi đầy HP.
+   * `AI_TELEGRAPH`: Bật cảnh báo nháy đỏ trên vũ khí trước `0.35s` khi tung đòn nguy hiểm để người chơi kịp quan sát và bấm Phản đòn (`Parry`) hoặc di chuyển né tránh.
+   * **Tối ưu CPU ngoài góc nhìn:** Khi `VisibleOnScreenNotifier3D` báo ra khỏi khung hình (sau lưng Camera), giảm tần suất cập nhật AI từ `60Hz` xuống **`5Hz`**.
+2. **Bong Bóng Thoại Nổi Giữa Trận (`World Speech Bubble 💬`):**
+   * Khi Boss chuyển giai đoạn (Phase 2), tung chiêu tối thượng hoặc bị phá giáp, lấy 1 `SpeechBubble` từ `FloatingUIPool` hiển thị ngay phía trên đầu Boss trong `2.5s` để người chơi nắm diễn biến mà không cần nhìn khung chat góc màn hình.
+
+
+================================================================================
+# GDD-03: UNIFIED COMPANION SYSTEM, BLOODLINE EVOLUTION & GEAR
+**DOCUMENT ID:** `GDD-03` | **MODULE PATHS:** `res://source/gameplay/companions/`, `source/gameplay/progression/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`, `GDD-01`, `GDD-02`
+
+> **CHỈ THỊ THIẾT KẾ CHO AI:** Hệ thống **Thú Cưng (`Pet`)**, **Linh Sủng (`Spirit Beast`)** và **Pháp Khí (`Sacred Artifact`)** phải sử dụng **chung một kiến trúc lõi phát triển (`BloodlineProgressionComponent`)** để đạt tính tái sử dụng tối đa. Tuyệt đối cấm sử dụng `NavigationAgent3D` (NavMesh) cho Thú cưng/Linh sủng đi theo nhân vật vì gây quá nhiệt CPU Mobile và kẹt địa hình; bắt buộc dùng thuật toán **Rubber-Banding FollowAnchor + Distance Warp**.
+
+---
+
+## 1. HỆ THỐNG THÚ CƯNG & LINH SỦNG (`UNIFIED COMPANION SYSTEM`)
+
+### 1.1. Phân Tầng Bậc Tiến Hóa (`CompanionTier`)
+Thú cưng và Linh sủng dùng chung một cấu trúc thực thể `CompanionActor` (tái sử dụng từ `CompanionPool`), chỉ phân tách năng lực dựa trên bậc tiến hóa hiện tại trong dữ liệu:
+
+1. **Bậc 1 — Thú Cưng (`TIER_PET` — Bạn Đồng Hành Phi Chiến Đấu):**
+   * **Vai trò:** Đi theo bên cạnh nhân vật, **không có AI tấn công quái vật**.
+   * **Tính năng:**
+     * Cung cấp hào quang cộng chỉ số thụ động (`Passive Aura`: tăng tốc độ di chuyển, tăng tỷ lệ rơi đồ, tăng hồi phục Thể lực).
+     * Tự động bay/chạy đi hút các vật phẩm rơi (`LootDrop`) trong bán kính `10.0m` quanh Player.
+2. **Bậc 2 — Linh Sủng (`TIER_SPIRIT_BEAST` — Chiến Hữu Hỗ Trợ Chiến Đấu):**
+   * **Điều kiện mở khóa:** Đột phá Huyết Mạch bằng **Đan Dược Tiến Hóa / Tinh Huyết** khi đạt đủ cấp độ Huyết Mạch.
+   * **Tính năng mở khóa:**
+     * Thay đổi ngoại hình 3D sang hình thái trưởng thành/chiến đấu.
+     * Kích hoạt **`CompanionCombatFSM`**: Tự động tấn công mục tiêu Player đang đánh, tung kỹ năng nguyên tố chủ động và kích hoạt đòn hợp kích.
+     * Nếu có gắn cờ `"can_fly": true` trong `companions.json`, tự động gắn `FlightCapabilityComponent` để Player triệu hồi làm **Thú cưỡi bay 3D**.
+
+### 1.2. Thuật Toán Di Chuyển Bám Theo Không Dùng NavMesh (`Rubber-Banding Steering`)
+* **Chống kẹt địa hình & tiết kiệm 100% CPU tìm đường:**
+  * Nhân vật chính có sẵn một điểm neo vô hình nằm lệch phía sau bên vai trái (`CompanionFollowAnchor`).
+  * `CompanionActor` tính vector hướng tới `CompanionFollowAnchor` và di chuyển bằng nội suy vận tốc mượt (`lerp`).
+  * **Tự động dịch chuyển bắt kịp (`Distance Warp`):** Nếu khoảng cách giữa Pet và Player vượt quá `12.0m` (do Player bay lên trời, lướt qua vực hoặc dịch chuyển), Pet lập tức phát hiệu ứng lóe sáng nhỏ từ `VFXPool` và dịch chuyển ngay về cạnh `CompanionFollowAnchor`.
+* **3 Chế Độ Hành Vi Chuyển Đổi Nhanh Trên HUD:**
+  * `MODE_COMBAT` *(Chủ động chiến đấu — chỉ khả dụng khi đã tiến hóa thành Linh Sủng)*.
+  * `MODE_SUPPORT` *(Hỗ trợ Buff & Tự động nhặt vật phẩm rơi)*.
+  * `MODE_STOWED` *(Thu hồi vào ấn ký — ẩn mô hình 3D để giảm tải GPU khi vào vùng đông người hoặc đánh Boss)*.
+
+---
+
+## 2. HỆ THỐNG HUYẾT MẠCH & PHÁP KHÍ (`BLOODLINE & ARTIFACT MATRIX`)
+
+* **Kiến Trúc Dùng Chung (`BloodlineProgressionComponent`):**
+  * Dùng chung một bộ máy dữ liệu cho cả **Thú cưng/Linh sủng** lẫn **Pháp khí/Trang bị đặc biệt** (chỉ khác tên hiển thị trong tệp ngôn ngữ `.po` và bảng thông số JSON):
+    * **Tẩy Luyện / Kích Hoạt Huyết Mạch:** Tiêu hao vật phẩm/đan dược để khai mở từng nút Huyết Mạch (`Node 1 -> Node 10`), cộng dồn chỉ số phần trăm (`+ATK%`, `+CritRate%`, `+ElementalDMG%`).
+    * **Đột Phá Phẩm Chất (`Ascension`):** Khi kích hoạt đủ 10 nút Huyết Mạch, sử dụng Đan Dược Đột Phá để nâng bậc (ví dụ: *Phàm Thú -> Linh Thú -> Thánh Thú -> Thần Thú*), mở khóa ô kỹ năng mới và biến đổi ngoại hình.
+
+---
+
+## 3. HỆ THỐNG TRANG BỊ 8 Ô, CHỈ SỐ & RƠI ĐỒ (`PLAYER PROGRESSION`)
+
+### 3.1. Quản Lý Chỉ Số & 8 Ô Trang Bị (`PlayerProgressionModel`)
+* **8 Ô Trang Bị Chuẩn:**
+  1. `MAIN_WEAPON` *(Vũ khí chính — quyết định chuỗi Combo Graph & hỗ trợ Ngự Kiếm nếu là Kiếm)*.
+  2. `SUB_WEAPON` *(Vũ khí phụ / Khiên / Pháp bảo — quyết định khả năng Đỡ & Phản đòn Parry)*.
+  3. `HELMET` *(Mũ / Trâm cài)*.
+  4. `ARMOR` *(Y phục / Chiến giáp)*.
+  5. `GLOVES` *(Hộ uyển / Găng tay)*.
+  6. `BOOTS` *(Giày / Hài)*.
+  7. `ACCESSORY_1` *(Nhẫn / Ngọc bội 1)*.
+  8. `ACCESSORY_2` *(Nhẫn / Ngọc bội 2)*.
+* **Công Thức Tổng Hợp Chỉ Số:** Mỗi lần mặc/tháo trang bị hoặc thay đổi bậc Huyết Mạch của Pet, `PlayerProgressionModel` tính lại tổng chỉ số (`MaxHP`, `MaxStamina`, `ATK`, `DEF`, `CritRate`, `CritMult`, `MoveSpeed`) và đẩy bản ghi cập nhật ngay vào `SaveSubsystem.put_profile(..., true)`.
+
+### 3.2. Hệ Thống Vật Phẩm Rơi (`LootDrop` — `res://source/gameplay/actors/loot_drop.gd`)
+* Lấy thực thể từ `ActorPool`, văng ra theo quỹ đạo parabol nhẹ khi quái bị tiêu diệt, hiển thị cột sáng phân biệt độ hiếm (Trắng, Lục, Lam, Tím, Vàng).
+* Tự động bật lực hút bay về phía Player (hoặc Thú cưng ở chế độ `MODE_SUPPORT`) khi nằm trong bán kính `3.5m` (Player) hoặc `10.0m` (Pet).
+* Khi chạm mục tiêu: Cộng vào túi đồ, ghi ngay vào `BinaryWalStorage` (`active.wal`), phát âm thanh từ `AudioPool` và thu hồi về `ActorPool`.
+
+
+================================================================================
+# GDD-04: MOBILE UI/UX (2026-2027), 3-TAB INVENTORY & FULL SETTINGS
+**DOCUMENT ID:** `GDD-04` | **MODULE PATH:** `res://source/gameplay/interface/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`, `TDD-04`, `GDD-01`, `GDD-02`, `GDD-03`
+
+> **CHỈ THỊ THIẾT KẾ CHO AI:** Tài liệu này quy định chi tiết toàn bộ hệ thống giao diện người dùng (UI/UX/HUD) chuẩn thương mại Mobile hiện đại (kết hợp sự trực quan của **PUBG Mobile** và tính thẩm mỹ tinh gọn của **Genshin Impact / Zenless Zone Zero**). Toàn bộ giao diện phải tự động neo theo vùng an toàn màn hình tai thỏ/nốt ruồi (`DisplayServer.get_display_safe_area()`), và tuyệt đối không cấp phát rác khi hiển thị số sát thương hay bong bóng thoại.
+
+---
+
+## 1. GIAO DIỆN CHIẾN ĐẤU (`COMBAT HUD` & `TOUCH RIG`)
+
+### 1.1. Bố Cục HUD Neo Viền Thông Minh (`combat_hud.tscn`)
+* **Góc Trên Bên Trái (Cụm Sinh Lực & Trạng Thái):**
+  * Thanh HP và Thể lực (`Stamina`) thiết kế dạng thanh mảnh sắc nét, tích hợp thanh tụt máu trễ (Delayed Damage Bar) màu đỏ cam.
+  * Hàng biểu tượng Trạng thái bất lợi/Buff (`StatusEffectIcons`) xếp ngang bên dưới thanh Thể lực kèm đồng hồ đếm ngược hình tròn.
+  * **Nút Chuyển Chế Độ Pet / Linh Sủng:** Nút nhỏ gắn dưới cụm sinh lực cho phép bấm chạm đổi nhanh giữa 3 trạng thái (*Chiến đấu / Hỗ trợ nhặt đồ / Thu hồi*).
+* **Mép Trên Giữa Màn Hình (Thanh Máu Mục Tiêu Lớn — Top-Center Boss HUD):**
+  * Chỉ xuất hiện khi giao tranh với **Boss / Tinh Anh (Elite)** hoặc khi người chơi bật **Khóa mục tiêu (`Target Lock-on`)**.
+  * Hiển thị Tên Boss, Thanh HP lớn nhiều tầng, Thanh Phá Giáp (`Stagger Gauge`) và hàng biểu tượng Trạng thái bất lợi đang chịu (`Burn`, `Freeze`, `Stun`, `Armor Break`).
+* **Góc Trên Bên Phải (Cụm Điều Hướng & Chức Năng Nhanh):**
+  * **Minimap Tròn:** Xoay theo hướng Camera, hiển thị chấm đỏ kẻ địch, biểu tượng rương/nhiệm vụ và nón góc nhìn.
+  * **Dãy Nút Hệ Thống Gọn Nhẹ:** Nút mở **Balo 3-Tab** (phím tắt `Tab` / `B`), nút **Bản đồ lớn**, nút **Cài đặt (`Settings`)**, nút **Vòng tròn Biểu cảm (`😊`)** và nút **Cổng Wiki/Hướng dẫn Web**.
+
+### 1.2. Hệ Thống Thẻ Tên (`NameTags`), Thoại Nổi (`Speech Bubble`) & Biểu Cảm (`Radial Emote Wheel`)
+1. **Quy Tắc Hiển Thị Thẻ Tên (`Screen-Projected Nameplates` — Chiếu 2D từ `FloatingUIPool`):**
+   * **Quái thường:** Không treo thẻ tên hay icon trạng thái lên đầu; chỉ hiện một thanh máu siêu mảnh trên đầu trong **`3.0s` sau khi bị đánh trúng** rồi tự ẩn.
+   * **Thẻ Tên (`NameTag`) chỉ dùng cho 3 đối tượng:** **(1)** NPC quan trọng & người giao nhiệm vụ (kèm dấu `!` / `?`), **(2)** Thú cưng/Linh sủng của người chơi (có thể Bật/Tắt trong Settings), và **(3)** Cổng dịch chuyển / Điểm tương tác thế giới.
+2. **Bong Bóng Lời Thoại Nổi (`World Speech Bubble 💬`):**
+   * Lấy từ `FloatingUIPool`, tự động bật lên phía trên đầu Boss khi chuyển giai đoạn/tung chiêu tối thượng (`2.5s`) hoặc phía trên đầu NPC khi người chơi đi ngang qua trong bán kính `6.0m`, giúp đọc lời thoại trực quan mà không phải nhìn khung chat nhỏ.
+3. **Vòng Tròn Biểu Cảm (`Radial Emote Wheel`):**
+   * Chạm nút `😊` cạnh Minimap sẽ bung ra vòng tròn `6` đến `8` ô biểu cảm (Vẫy tay, Cười, Ngồi thiền, Vuốt ve Pet, Khiêu khích...). Vuốt ngón tay về hướng ô nào và thả tay ra là nhân vật thực hiện ngay hoạt ảnh biểu cảm kèm bong bóng cảm xúc. Tự động hủy ngay lập tức nếu nhân vật di chuyển hoặc bị tấn công.
+
+### 1.3. Điều Khiển Cảm Ứng (`touch_rig.gd`) & Thuật Toán Lock-on Thông Minh
+* **Nửa Trái Màn Hình — Joystick Đa Chế Độ (`Floating` / `Fixed`):**
+  * Hỗ trợ chuyển đổi giữa **Floating** (chạm đâu đặt tâm ở đó — mặc định) và **Fixed** (cố định góc dưới trái), tích hợp **Sprint Lock** (kéo kịch lên trên 1 giây để tự động chạy nhanh).
+* **Nửa Phải Màn Hình — Cụm Nút Hành Động & Ngự Kiếm / Bay:**
+  * Nút **Đánh Thường** lớn ở góc dưới; **3 Nút Kỹ Năng**, **1 Nút Kỹ Năng Di Chuyển (Lướt/Lăn)** và **1 Nút Đỡ/Phản Đòn (`Block/Parry`)** xếp hình cánh cung bao quanh.
+  * **Nút Kích Hoạt Bay / Ngự Kiếm (`Flight Toggle`):** Nằm phía trên cụm kỹ năng; khi bấm vào sẽ chuyển cụm nút chiến đấu mặt đất sang cụm điều khiển bay (**Nút Tăng tốc `Boost`**, **Nút Hiệu chỉnh cân bằng Gyro `Calibrate`**, và **Nút Hạ cánh**).
+* **Thuật Toán Khóa Mục Tiêu Định Hướng (`Directional Auto Lock-on %`):**
+  * Tính điểm ưu tiên kết hợp hướng kéo Joystick và khoảng cách:
+    `Score = (dot(joystick_dir_3d, dir_to_enemy) * 0.7) + ((1.0 - dist / max_range) * 0.3)`
+  * Thanh trượt **Mức Độ Hỗ Trợ Lock-on (`0% -> 100%`, mặc định `65%`)**: Ở mức bán tự động (`1%–99%`), chỉ xoay góc đánh trong hình nón `±45°` phía trước hướng điều khiển; nếu người chơi kéo Joystick quay ngược lại để bỏ chạy hoặc đổi mục tiêu bên cạnh, hệ thống nhả khóa ngay lập tức.
+
+---
+
+## 2. MÀN HÌNH NHÂN VẬT & BALO 3-TAB CHUẨN PUBG MOBILE (`character_inventory_overlay.tscn`)
+
+Mở bằng nút Balo trên HUD (hoặc phím `Tab` / `B`), thiết kế dạng cửa sổ chia cột trực quan với **3 Tab chuyển đổi tức thì**:
+
+1. **Tab 1 — Trang Bị & Nhân Vật (`Loadout & Character Stats`):**
+   * **Trung Tâm:** Sân khấu 3D hiển thị trực tiếp mô hình nhân vật đang mặc vũ khí và giáp hiện tại, cho phép vuốt ngón tay xoay 360 độ.
+   * **Hai Bên Nhân Vật:** 8 Ô Trang Bị (*Vũ khí chính, Vũ khí phụ, Mũ, Áo giáp, Găng tay, Giày, Nhẫn 1, Nhẫn 2*) + **Ô Phương Tiện Bay / Pháp Khí** (`Mount Slot`).
+   * **Cột Phải:** Bảng chỉ số chiến đấu tổng hợp (HP, Thể lực, Tấn công, Phòng thủ, Tỷ lệ Bạo kích, Sát thương Bạo kích, Kháng nguyên tố) kèm nút mở rộng xem toàn bộ chỉ số ẩn.
+2. **Tab 2 — Balo / Kho Đồ (`Backpack & Storage`):**
+   * **Bộ Lọc Nhanh:** *Tất cả / Vũ khí / Trang bị / Tiêu hao / Đan dược & Nguyên liệu*, kèm thanh hiển thị sức chứa (`45 / 100`).
+   * **Lưới Vật Phẩm:** Hiển thị biểu tượng, khung viền màu theo độ hiếm (Trắng, Lục, Lam, Tím, Vàng) và số lượng.
+   * **Khung Chi Tiết Bên Phải:** Tên món đồ (từ `.po`), chỉ số cộng thêm, cụm nút hành động (**Trang Bị / Sử Dụng / Cường Hóa / Vứt Bỏ**) và nút **Xem Truyền Thuyết (Lore)** (tải tệp `.bbcode` theo yêu cầu, đóng bảng là giải phóng RAM).
+3. **Tab 3 — Linh Sủng, Huyết Mạch & Kỹ Năng (`Companions, Bloodline & Skills`):**
+   * Quản lý danh sách **Thú Cưng / Linh Sủng**, giao diện khai mở **10 nút Huyết Mạch** và đột phá tiến hóa từ Thú cưng lên Linh sủng chiến đấu.
+   * Danh sách kỹ năng chủ động/bị động và kỹ năng di chuyển (`Dash/Roll/Blink`), cho phép nâng cấp và kéo thả gán vào các ô phím tắt ngoài HUD.
+
+---
+
+## 3. FULL BỘ CÀI ĐẶT CHUẨN GENSHIN IMPACT + PUBG MOBILE (`settings_panel.tscn`)
+
+Lưu toàn bộ vào `user://config/preferences.cfg` qua `ConfigSubsystem` và áp dụng ngay lập tức khi thay đổi:
+
+### Tab 1: Đồ Họa (`Graphics`)
+1. **Cấu Hình Tổng Thể (`Quality Presets`):** *Mượt (Tiết kiệm pin) / Cân bằng / HD (Cao) / Cực đại / Tùy chỉnh*.
+2. **Tốc Độ Khung Hình (`Frame Rate`):** `30 FPS` / `60 FPS` / `90 FPS` / `120 FPS` (tự động ẩn các mức vượt quá tần số quét tối đa của màn hình thiết bị).
+3. **Độ Phân Giải 3D (`Render Scale`):** `60% (Thấp)` / `75% (Trung bình)` / `90% (Cao)` / `100% (Gốc)` (sử dụng `Viewport.SCALING_3D_MODE_BILINEAR`).
+4. **Khử Răng Cưa (`Anti-Aliasing`):** `Tắt (Off)` / `FXAA` / `MSAA 2x` / `MSAA 4x`. *(Cấm MSAA 8x vì không hỗ trợ/gây tràn Tile Memory trên GPU Mobile)*.
+5. **Đổ Bóng (`Shadows`):** `Tắt (Off)` / `Thấp (1024)` / `Trung bình (2048)` / `Cao (4096)`.
+6. **Khoảng Cách Hiển Thị Thế Giới (`Chunk Render Distance`):** Thanh trượt từ **`1` Chunk (`32m`)** đến **`Max World Chunks`** (tự động tính theo kích thước bản đồ hiện tại, trần an toàn tối đa **`16` Chunks = `512m` bán kính**). Cập nhật tức thì `SpatialCullingSubsystem` và khoảng cách sương mù.
+7. **Chất Lượng Hiệu Ứng (`VFX Quality`):** `Tắt (Off)` / `Thấp (Low)` / `Trung bình (Medium)` / `Cao (High)` (điều chỉnh trực tiếp ngân sách của `VFXPool`; khi `Off` vẫn giữ vạch cảnh báo đòn đánh đỏ của Boss).
+8. **Hiển Thị Thẻ Tên Thú Cưng (`Show Companion NameTag`):** `Bật / Tắt`.
+9. **Độ Sáng Màn Hình (`Brightness`):** Thanh trượt `0.7` – `1.3`.
+10. **Tự Động Giảm Độ Phân Giải Khi Nóng Máy (`Dynamic Resolution Scaling`):** `Bật / Tắt`.
+
+### Tab 2: Điều Khiển, Chiến Đấu & Cảm Biến (`Controls, Combat & Gyro`)
+1. **Chế Độ Joystick:** *Tự do (Floating)* / *Cố định (Fixed)*.
+2. **Độ Nhạy Xoay Camera (`Camera Sensitivity`):** Thanh trượt `20%` – `200%`.
+3. **Mức Độ Hỗ Trợ Khóa Mục Tiêu (`Auto Lock-on Assist`):** Thanh trượt `0%` (Tắt) – `100%` (Khóa cứng), mặc định `65%`.
+4. **Tốc Độ Xoay Camera Hỗ Trợ (`Combat Camera Assist Speed`):** Thanh trượt `0%` – `100%`.
+5. **Điều Khiển Bay Bằng Cảm Biến Con Quay (`Flight Gyroscope`):** `Bật / Tắt` (tự động tắt nếu máy không có cảm biến Gyro) + Thanh trượt **Độ Nhạy Gyro Khi Bay (`20%` – `200%`)**.
+6. **Tùy Chỉnh Bố Cục Nút HUD (`Customize Layout`):** Mở chế độ kéo thả vị trí, phóng to/thu nhỏ và chỉnh độ trong suốt của từng nút bấm trên màn hình (chuẩn PUBG Mobile).
+
+### Tab 3: Âm Thanh (`Audio`)
+1. **Âm Lượng Tổng (`Master Volume`):** `0% – 100%`.
+2. **Nhạc Nền (`BGM Volume`):** `0% – 100%`.
+3. **Hiệu Ứng Chiến Đấu (`SFX Volume`):** `0% – 100%`.
+4. **Giọng Nói / Lồng Tiếng (`Voice Volume`):** `0% – 100%`.
+5. **Âm Thanh Phản Hồi Giao Diện (`UI Click SFX`):** `Bật / Tắt`.
+
+### Tab 4: Ngôn Ngữ & Hệ Thống (`Language & System`)
+1. **Ngôn Ngữ Hiển Thị:** Tiếng Việt / English (nạp lại tệp `.po` ngay lập tức).
+2. **Cổng Thông Tin & Hỗ Trợ:** Nút mở Trang Chủ, Wiki Vật Phẩm, Hướng Dẫn Tân Thủ (đọc URL từ `live_ops_config.json`).
+3. **Quản Lý Dữ Liệu & Cập Nhật:** Hiển thị phiên bản Patch hiện tại, nút *Kiểm tra bản cập nhật thủ công*, nút *Dọn bộ nhớ đệm (`user://cache/`)*.
+4. **Thoát Trò Chơi An Toàn (`Save & Exit Game`):** Kích hoạt quy trình lưu tuần tự 4 bước qua `PlatformSubsystem` và đóng ứng dụng.
+
+
