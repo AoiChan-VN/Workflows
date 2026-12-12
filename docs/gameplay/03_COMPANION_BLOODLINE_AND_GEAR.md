@@ -1,63 +1,45 @@
 # GDD-03: UNIFIED COMPANION SYSTEM, BLOODLINE EVOLUTION & GEAR
-**DOCUMENT ID:** `GDD-03` | **MODULE PATHS:** `res://source/gameplay/companions/`, `source/gameplay/progression/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`, `GDD-01`, `GDD-02`
+**DOCUMENT ID:** `GDD-03` | **MODULE PATHS:** `res://source/gameplay/companions/`, `source/gameplay/progression/` | **DEPENDENCIES:** `STD-00`, `TDD-01`, `TDD-02`, `GDD-01`, `GDD-02`
 
-> **CHỈ THỊ THIẾT KẾ CHO AI:** Hệ thống **Thú Cưng (`Pet`)**, **Linh Sủng (`Spirit Beast`)** và **Pháp Khí (`Sacred Artifact`)** phải sử dụng **chung một kiến trúc lõi phát triển (`BloodlineProgressionComponent`)** để đạt tính tái sử dụng tối đa. Tuyệt đối cấm sử dụng `NavigationAgent3D` (NavMesh) cho Thú cưng/Linh sủng đi theo nhân vật vì gây quá nhiệt CPU Mobile và kẹt địa hình; bắt buộc dùng thuật toán **Rubber-Banding FollowAnchor + Distance Warp**.
+> **CHỈ THỊ THIẾT KẾ CHO AI:** Hệ thống **Thú Cưng (`Pet`)**, **Linh Sủng (`Spirit Beast`)** và **Pháp Khí (`Sacred Artifact`)** dùng chung một lõi phát triển **`BloodlineTrait`**. Tuyệt đối cấm dùng `NavigationAgent3D` cho Thú cưng/Linh sủng đi theo nhân vật; bắt buộc dùng **Rubber-Banding `FollowAnchor` + `Distance Warp`**.
 
 ---
 
-## 1. HỆ THỐNG THÚ CƯNG & LINH SỦNG (`UNIFIED COMPANION SYSTEM`)
+## 1. HỆ THỐNG THÚ CƯNG & LINH SỦNG (`CompanionActor` + `CompanionPool`)
 
 ### 1.1. Phân Tầng Bậc Tiến Hóa (`CompanionTier`)
-Thú cưng và Linh sủng dùng chung một cấu trúc thực thể `CompanionActor` (tái sử dụng từ `CompanionPool`), chỉ phân tách năng lực dựa trên bậc tiến hóa hiện tại trong dữ liệu:
+Thú cưng và Linh sủng dùng chung cấu trúc `CompanionActor` (`res://source/gameplay/companions/companion_actor.gd`) tái sử dụng từ `CompanionPool`:
 
 1. **Bậc 1 — Thú Cưng (`TIER_PET` — Bạn Đồng Hành Phi Chiến Đấu):**
    * **Vai trò:** Đi theo bên cạnh nhân vật, **không có AI tấn công quái vật**.
-   * **Tính năng:**
-     * Cung cấp hào quang cộng chỉ số thụ động (`Passive Aura`: tăng tốc độ di chuyển, tăng tỷ lệ rơi đồ, tăng hồi phục Thể lực).
-     * Tự động bay/chạy đi hút các vật phẩm rơi (`LootDrop`) trong bán kính `10.0m` quanh Player.
+   * **Tính năng:** Hào quang cộng chỉ số thụ động (`Passive Aura`) + tự động hút vật phẩm rơi (`LootDrop`) trong bán kính `10.0m`.
 2. **Bậc 2 — Linh Sủng (`TIER_SPIRIT_BEAST` — Chiến Hữu Hỗ Trợ Chiến Đấu):**
-   * **Điều kiện mở khóa:** Đột phá Huyết Mạch bằng **Đan Dược Tiến Hóa / Tinh Huyết** khi đạt đủ cấp độ Huyết Mạch.
-   * **Tính năng mở khóa:**
-     * Thay đổi ngoại hình 3D sang hình thái trưởng thành/chiến đấu.
-     * Kích hoạt **`CompanionCombatFSM`**: Tự động tấn công mục tiêu Player đang đánh, tung kỹ năng nguyên tố chủ động và kích hoạt đòn hợp kích.
-     * Nếu có gắn cờ `"can_fly": true` trong `companions.json`, tự động gắn `FlightCapabilityComponent` để Player triệu hồi làm **Thú cưỡi bay 3D**.
+   * **Điều kiện mở khóa:** Đột phá qua `BloodlineTrait`.
+   * **Tính năng:** Đổi ngoại hình trưởng thành, kích hoạt AI hỗ trợ chiến đấu; nếu có `"can_fly": true` trong `res://data/schemas/companions.json` sẽ gắn `FlightAbility` để làm thú cưỡi bay 3D.
 
-### 1.2. Thuật Toán Di Chuyển Bám Theo Không Dùng NavMesh (`Rubber-Banding Steering`)
-* **Chống kẹt địa hình & tiết kiệm 100% CPU tìm đường:**
-  * Nhân vật chính có sẵn một điểm neo vô hình nằm lệch phía sau bên vai trái (`CompanionFollowAnchor`).
-  * `CompanionActor` tính vector hướng tới `CompanionFollowAnchor` và di chuyển bằng nội suy vận tốc mượt (`lerp`).
-  * **Tự động dịch chuyển bắt kịp (`Distance Warp`):** Nếu khoảng cách giữa Pet và Player vượt quá `12.0m` (do Player bay lên trời, lướt qua vực hoặc dịch chuyển), Pet lập tức phát hiệu ứng lóe sáng nhỏ từ `VFXPool` và dịch chuyển ngay về cạnh `CompanionFollowAnchor`.
-* **3 Chế Độ Hành Vi Chuyển Đổi Nhanh Trên HUD:**
-  * `MODE_COMBAT` *(Chủ động chiến đấu — chỉ khả dụng khi đã tiến hóa thành Linh Sủng)*.
-  * `MODE_SUPPORT` *(Hỗ trợ Buff & Tự động nhặt vật phẩm rơi)*.
-  * `MODE_STOWED` *(Thu hồi vào ấn ký — ẩn mô hình 3D để giảm tải GPU khi vào vùng đông người hoặc đánh Boss)*.
+### 1.2. Thuật Toán Di Chuyển Rubber-Banding Steering (Cấm NavMesh)
+* Bám theo điểm neo vô hình sau vai trái Player (`CompanionFollowAnchor`) bằng nội suy vận tốc mượt (`lerp()`).
+* **Distance Warp:** Khoảng cách vượt `12.0m` lập tức phát VFX nhỏ từ `VfxPool` và dịch chuyển ngay về cạnh `CompanionFollowAnchor`.
+* **3 Chế Độ Nhanh Trên HUD:** `MODE_COMBAT` / `MODE_SUPPORT` / `MODE_STOWED`.
 
 ---
 
-## 2. HỆ THỐNG HUYẾT MẠCH & PHÁP KHÍ (`BLOODLINE & ARTIFACT MATRIX`)
+## 2. HỆ THỐNG HUYẾT MẠCH & PHÁP KHÍ (`BloodlineTrait`)
 
-* **Kiến Trúc Dùng Chung (`BloodlineProgressionComponent`):**
-  * Dùng chung một bộ máy dữ liệu cho cả **Thú cưng/Linh sủng** lẫn **Pháp khí/Trang bị đặc biệt** (chỉ khác tên hiển thị trong tệp ngôn ngữ `.po` và bảng thông số JSON):
-    * **Tẩy Luyện / Kích Hoạt Huyết Mạch:** Tiêu hao vật phẩm/đan dược để khai mở từng nút Huyết Mạch (`Node 1 -> Node 10`), cộng dồn chỉ số phần trăm (`+ATK%`, `+CritRate%`, `+ElementalDMG%`).
-    * **Đột Phá Phẩm Chất (`Ascension`):** Khi kích hoạt đủ 10 nút Huyết Mạch, sử dụng Đan Dược Đột Phá để nâng bậc (ví dụ: *Phàm Thú -> Linh Thú -> Thánh Thú -> Thần Thú*), mở khóa ô kỹ năng mới và biến đổi ngoại hình.
+* **`BloodlineTrait` (`res://source/gameplay/companions/bloodline_trait.gd`):** Dùng chung một cấu trúc cho cả Thú cưng/Linh sủng và Pháp khí:
+  * **Kích Hoạt Nút Huyết Mạch (`Node 1 -> Node 10`):** Cộng dồn `%ATK`, `%CritRate`, `%ElementalDMG`.
+  * **Đột Phá Phẩm Chất (`Ascension`):** Đủ 10 nút thì dùng Đan Dược Đột Phá nâng bậc (*Phàm Thú -> Linh Thú -> Thánh Thú -> Thần Thú*).
 
 ---
 
-## 3. HỆ THỐNG TRANG BỊ 8 Ô, CHỈ SỐ & RƠI ĐỒ (`PLAYER PROGRESSION`)
+## 3. HỆ THỐNG TRANG BỊ 8 Ô, CHỈ SỐ & RƠI ĐỒ (`PlayerModel` & `LootDrop`)
 
-### 3.1. Quản Lý Chỉ Số & 8 Ô Trang Bị (`PlayerProgressionModel`)
-* **8 Ô Trang Bị Chuẩn:**
-  1. `MAIN_WEAPON` *(Vũ khí chính — quyết định chuỗi Combo Graph & hỗ trợ Ngự Kiếm nếu là Kiếm)*.
-  2. `SUB_WEAPON` *(Vũ khí phụ / Khiên / Pháp bảo — quyết định khả năng Đỡ & Phản đòn Parry)*.
-  3. `HELMET` *(Mũ / Trâm cài)*.
-  4. `ARMOR` *(Y phục / Chiến giáp)*.
-  5. `GLOVES` *(Hộ uyển / Găng tay)*.
-  6. `BOOTS` *(Giày / Hài)*.
-  7. `ACCESSORY_1` *(Nhẫn / Ngọc bội 1)*.
-  8. `ACCESSORY_2` *(Nhẫn / Ngọc bội 2)*.
-* **Công Thức Tổng Hợp Chỉ Số:** Mỗi lần mặc/tháo trang bị hoặc thay đổi bậc Huyết Mạch của Pet, `PlayerProgressionModel` tính lại tổng chỉ số (`MaxHP`, `MaxStamina`, `ATK`, `DEF`, `CritRate`, `CritMult`, `MoveSpeed`) và đẩy bản ghi cập nhật ngay vào `SaveSubsystem.put_profile(..., true)`.
+### 3.1. `PlayerModel` (`res://source/gameplay/progression/player_model.gd`)
+* Kế thừa `SaveableContract` (`CURRENT_SCHEMA_VERSION`, `serialize_state()`, `migrate_save_data()`).
+* **8 Ô Trang Bị Chuẩn:** `MAIN_WEAPON`, `SUB_WEAPON`, `HELMET`, `ARMOR`, `GLOVES`, `BOOTS`, `ACCESSORY_1`, `ACCESSORY_2` + `Mount Slot`.
+* Mỗi lần mặc/tháo trang bị hoặc nâng `BloodlineTrait`, tính lại tổng chỉ số (`MaxHP`, `MaxStamina`, `ATK`, `DEF`, `CritRate`, `CritMult`, `MoveSpeed`) và gọi `SaveSubsystem.save_contract_object(self)`.
 
-### 3.2. Hệ Thống Vật Phẩm Rơi (`LootDrop` — `res://source/gameplay/actors/loot_drop.gd`)
-* Lấy thực thể từ `ActorPool`, văng ra theo quỹ đạo parabol nhẹ khi quái bị tiêu diệt, hiển thị cột sáng phân biệt độ hiếm (Trắng, Lục, Lam, Tím, Vàng).
-* Tự động bật lực hút bay về phía Player (hoặc Thú cưng ở chế độ `MODE_SUPPORT`) khi nằm trong bán kính `3.5m` (Player) hoặc `10.0m` (Pet).
-* Khi chạm mục tiêu: Cộng vào túi đồ, ghi ngay vào `BinaryWalStorage` (`active.wal`), phát âm thanh từ `AudioPool` và thu hồi về `ActorPool`.
+### 3.2. `LootDrop` (`res://source/gameplay/actors/loot_drop.gd`)
+* Kế thừa `PoolableContract`, lấy từ `ActorPool`, văng parabol nhẹ kèm cột sáng phân biệt độ hiếm.
+* Bật lực hút bay về Player (`3.5m`) hoặc Companion ở `MODE_SUPPORT` (`10.0m`).
+* Khi nhặt: cộng túi đồ, ghi `SaveSubsystem`, phát SFX qua `AudioPool`, gọi `SpatialCullingSubsystem.unregister_visual()` và `request_return_to_pool()`.
