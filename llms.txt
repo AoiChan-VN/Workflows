@@ -5,13 +5,15 @@
 ## Single-Shot Full Context (Dành cho AI đọc toàn bộ 8 tài liệu trong 1 lần)
 - [Full Merged AI Context](docs/AOI_CONTEXT.md): Tệp tổng hợp tự động chứa 100% toàn bộ tài liệu TDD (Engine) & GDD (Gameplay) bên dưới.
 
-## Bộ A: Engine Technical Design Documents (`docs/engine/` — Hạ tầng tái sử dụng 100%)
+## Bộ A: PROJECT TREE (docs/ 00. ARCHITECTURE STANDARDS, CONTRACTS, C++ SERVER LAWS & AAA PROJECT TREE).
+
+## Bộ B: Engine Technical Design Documents (`docs/engine/` — Hạ tầng tái sử dụng 100%)
 - [TDD-01. Core Engine & Subsystems](docs/engine/01_KERNEL_AND_SUBSYSTEMS.md): Kiến trúc 1 Autoload duy nhất (GameEngine), EngineSubsystem tái sử dụng, Decoupled 60Hz Physics / 60-90-120Hz Render, Mobile Lifecycle (Suspend vs Graceful Shutdown) & Chốt chặn Godot 4.7.2.
 - [TDD-02. Memory Pools & LevelDB Storage](docs/engine/02_MEMORY_POOLS_AND_LEVELDB.md): Kiến trúc 2 Tầng Bộ Nhớ chống OOM máy 4GB, 5 Bể Đối Tượng Chuyên Biệt, Hệ thống Save cục bộ chuẩn LevelDB (WAL CRC32 + ZSTD) & Quy hoạch user://.
 - [TDD-03. 3-Tier Culling, MultiMesh & Shaders](docs/engine/03_CULLING_MULTIMESH_AND_SHADERS.md): Culling 3 tầng (Spatial Grid + Frustum sau lưng Camera + Occlusion sau núi/tường), Altitude Culling khi bay, Quản lý MultiMesh tự động, PSOPrewarmer & 3 Shaders Mobile.
 - [TDD-04. LiveOps CDN & Data Pipeline](docs/engine/04_LIVEOPS_AND_DATA_PIPELINE.md): Hạ tầng Hot-Update Fail-Safe & Zero-Coupling (Cloudflare Pages + GitHub Pages), Rolling Single .pck AES-256, Pipeline Excel -> JSON & Đa ngôn ngữ 2 tầng (.po + .bbcode).
 
-## Bộ B: Gameplay Design Documents (`docs/gameplay/` — Lối chơi & Giao diện Action-RPG)
+## Bộ C: Gameplay Design Documents (`docs/gameplay/` — Lối chơi & Giao diện Action-RPG)
 - [GDD-01. Locomotion & Modular Flight](docs/gameplay/01_LOCOMOTION_AND_MODULAR_FLIGHT.md): Di chuyển tự do & Né đòn thực chiến, Kỹ năng Lướt/Lăn, Hệ thống Bay độc lập gắn mọi thực thể (Phi kiếm, Phi thuyền, Pháp khí, Thú cưỡi) & Điều khiển cảm biến Gyroscope.
 - [GDD-02. Data-Driven Combat, Species & AI](docs/gameplay/02_DATA_DRIVEN_COMBAT_AND_AI.md): Đồ thị Combo không code chết, Đỡ đòn/Phản đòn (Block/Parry), Trạng thái bất lợi toàn thân (Shader + VFX), Phân loài sinh vật (Mặt đất/Phi hành/Lưỡng cư/Phi vật thể) & Enemy AI FSM.
 - [GDD-03. Companions, Bloodline & Gear](docs/gameplay/03_COMPANION_BLOODLINE_AND_GEAR.md): Hệ thống Thú cưng tiến hóa Huyết mạch thành Linh sủng chiến đấu (không dùng NavMesh chống kẹt/nóng máy), Hệ thống Pháp khí, Trang bị 8 ô & Rơi đồ.
