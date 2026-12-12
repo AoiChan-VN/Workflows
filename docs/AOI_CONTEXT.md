@@ -703,93 +703,596 @@ get_tree().quit()
 
 
 ================================================================================
-# TDD-02: TWO-TIER MEMORY ARCHITECTURE, SEGREGATED POOLS & LEVELDB STORAGE
-**DOCUMENT ID:** `TDD-02` | **MODULE PATHS:** `res://source/engine/memory/`, `source/engine/storage/`, `source/engine/rendering/` | **DEPENDENCIES:** `TDD-01`
+# TDD-01: CORE ENGINE ARCHITECTURE & SUBSYSTEM FRAMEWORK
+**DOCUMENT ID:** `TDD-01` | **ENGINE:** Godot 4.7.2 Stable (GDScript 2.0) | **TARGET:** Android & iOS (Mobile Renderer)
+**MODULE PATH:** `res://source/engine/kernel/` | **REUSABILITY:** 100% Game-Agnostic Core Framework | **DEPENDENCIES:** `STD-00`
 
-> **CHỈ THỊ KỸ THUẬT CHO AI:** Tài liệu này quy định kiến trúc quản lý bộ nhớ RAM theo tiêu chuẩn các game Mobile thế giới mở AAA (*Genshin Impact*, *Zenless Zone Zero*, *Wuthering Waves*) nhằm đảm bảo vận hành ổn định trên cả thiết bị tầm trung RAM 4GB (giới hạn cấp phát OS ~1.2GB–1.5GB) lẫn thiết bị cao cấp RAM 12GB+, đồng thời thiết lập bộ máy lưu trữ cục bộ chuẩn **LevelDB (MemTable + WAL CRC32 + ZSTD Atomic Rename)** chống hỏng file save tuyệt đối và không tốn chi phí thuê VPS/MySQL.
+> **CHỈ THỊ BẮT BUỘC CHO AI:** Toàn bộ thư mục `res://source/engine/` là **Hạ tầng Engine lõi tái sử dụng 100%** (tương đương kiến trúc `UGameInstance` + `UGameInstanceSubsystem` của Unreal Engine). Tầng này **TUYỆT ĐỐI KHÔNG ĐƯỢC PHÉP** chứa bất kỳ logic, tên biến hay dữ liệu đặc thù nào của trò chơi hiện tại. Mọi lớp dịch vụ trong `engine/` và `gameplay/` đều kế thừa `SubsystemContract` và đăng ký vào `GameEngine`.
+
+---
+
+## 1. TỆP CẤU HÌNH `project.godot` CHUẨN PRODUCTION MOBILE
+
+AI phải khởi tạo tệp `res://project.godot` với cấu hình **Mobile Renderer (`Vulkan` trên Android / `Metal` trên iOS)**, bật sẵn `physics_interpolation`, `use_occlusion_culling`, `shader_globals`, `enable_gyroscope`, `default_bus_layout.tres`, `layer_names` 1–8 và **duy nhất 1 Autoload `GameEngine`**:
+
+```ini
+config_version=5
+
+[application]
+config/name="MobileActionRPG"
+run/main_scene="res://source/main.tscn"
+config/features=PackedStringArray("4.7", "Mobile")
+
+[autoload]
+GameEngine="*res://source/engine/kernel/game_engine.gd"
+
+[audio]
+buses/default_bus_layout="res://default_bus_layout.tres"
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=6
+
+[input_devices]
+pointing/emulate_touch_from_mouse=true
+sensors/enable_gyroscope=true
+sensors/enable_accelerometer=true
+
+[layer_names]
+3d_physics/layer_1="Terrain"
+3d_physics/layer_2="PlayerBody"
+3d_physics/layer_3="EnemyBody"
+3d_physics/layer_4="PlayerHurtbox"
+3d_physics/layer_5="EnemyHurtbox"
+3d_physics/layer_6="LootSensor"
+3d_physics/layer_7="Interactable"
+3d_physics/layer_8="CameraOccluder"
+
+[physics]
+common/physics_ticks_per_second=60
+common/max_physics_steps_per_frame=4
+common/physics_interpolation=true
+
+[rendering]
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"
+textures/vram_compression/import_etc2_astc=true
+scaling_3d/mode=0
+scaling_3d/scale=1.0
+anti_aliasing/quality/msaa_3d=0
+occlusion_culling/use_occlusion_culling=true
+shadows/directional_shadow/size=2048
+environment/defaults/default_clear_color=Color(0.08, 0.1, 0.14, 1)
+
+[shader_globals]
+wind_strength={
+"type": "float",
+"value": 0.35
+}
+wind_direction={
+"type": "vec2",
+"value": Vector2(1, 0.4)
+}
+```
+
+---
+
+## 2. LUẬT THÉP KỸ THUẬT & CHỐT CHẶN BIÊN DỊCH GODOT 4.7.2
+
+Mọi tệp mã nguồn `.gd` trong toàn bộ dự án phải tuân thủ 8 luật thép sau để vượt qua trình biên dịch Godot 4.7.2 với **0 Errors & 0 Warnings**:
+
+1. **100% Pure Offline Singleplayer Mobile:**
+   * Cấm tạo `dedicated.tscn`, cấm cấu hình export Windows/Linux/macOS, cấm dùng `ENetMultiplayerPeer`, `WebRTCMultiplayerPeer` hay bất kỳ RPC mạng nào. Game vận hành 100% độc lập kể cả khi bật chế độ máy bay.
+2. **Duy Nhất 1 Autoload & Cấm `class_name` Trên Autoload:**
+   * Duy nhất `GameEngine` được phép nằm trong `[autoload]` của `project.godot`, và `game_engine.gd` tuyệt đối không có `class_name`.
+   * Mọi hệ thống con đều kế thừa `SubsystemContract` và đăng ký qua `GameEngine.register_subsystem()`.
+3. **Zero-Runtime-Allocation & C++ Servers First:**
+   * Cấm gọi `load()`, `ResourceLoader.load()`, `.instantiate()`, hoặc `.queue_free()` bên trong vòng lặp gameplay (`_process`, `_physics_process`, Combat, AI, Loot).
+   * Mọi thực thể động lấy từ 5 Pools; truy vấn va chạm dùng `PhysicsServer3D.space_get_direct_state()`; số lượng lớn đối tượng dùng `RenderingServer` / `MultiMesh`.
+4. **100% Static Typing:**
+   * Khai báo tường minh kiểu cho mọi biến, tham số và kiểu trả về (`Array[Type]`, `Dictionary[KeyType, ValueType]`). Dùng `StringName` (`&"id_name"`) cho khóa tra cứu `O(1)`.
+5. **Chống Lỗi Chia Số Nguyên (`INTEGER_DIVISION`):**
+   * Luôn ép kiểu `float(a) / float(b)` trước mọi phép chia tính tỷ lệ/phần trăm.
+6. **Hashing Chuẩn Godot 4.7.2:**
+   * Dùng `HashingContext` (`HASH_SHA256` hoặc `HASH_MD5`) + `.hex_encode()` / `.decode_u32(0)`, cấm gọi `.md5_text()` trực tiếp trên `PackedByteArray`.
+7. **An Toàn `Vector3` & `Basis.looking_at()`:**
+   * Kiểm tra `dir.length_squared() > 0.001` và `absf(dir.normalized().dot(Vector3.UP)) < 0.98` trước khi gọi `Basis.looking_at(dir, Vector3.UP)`.
+8. **Chống Trùng Tên Thuộc Tính Node & Chuẩn Mobile Renderer:**
+   * Không đặt tên biến cục bộ là `name`, `position`, `rotation`, `scale`, `visible`, `owner`, `ready`, `process`.
+   * Chỉ sử dụng `Viewport.SCALING_3D_MODE_BILINEAR` (`mode=0`); cấm dùng MSAA 8x; trên Mobile TBDR tắt MSAA khi bật shader đọc `DEPTH_TEXTURE`/`SCREEN_TEXTURE`.
+
+---
+
+## 3. KIẾN TRÚC `GameEngine` & `SubsystemContract` (`res://source/engine/kernel/`)
+
+### 3.1. Vòng Đời 3 Pha Đồng Bộ Của `SubsystemContract`
+1. `on_subsystem_init() -> void`: Khởi tạo cấu trúc nội bộ, đọc config/ổ đĩa, cấp phát bộ nhớ tĩnh.
+2. `on_subsystem_ready() -> void`: Đăng ký lắng nghe tín hiệu từ `SignalSubsystem` sau khi toàn bộ các Subsystem khác đã được khởi tạo xong.
+3. `on_subsystem_shutdown() -> void`: Xả dữ liệu lần cuối xuống đĩa và giải phóng bộ nhớ theo thứ tự ngược lại (`LIFO`).
+
+### 3.2. Chuỗi Khởi Động 6 Pha Tại `BootView` (`res://source/main.gd`)
+* **Pha 1 (`0% -> 15%`) — Kernel (`SignalSubsystem`, `ConfigSubsystem`, `PlatformSubsystem`, `MemorySubsystem`):** Nạp `user://config/preferences.cfg` hoặc tự khảo sát phần cứng để lập Preset tối ưu.
+* **Pha 2 (`15% -> 35%`) — `LiveOpsSubsystem` (Fail-Safe CDN):** Kiểm tra `res://data/schemas/live_ops.json`, đối chiếu `version.json` (kèm `min_client_version`), tải và mount `user://patches/active_patch.pck`. Offline/lỗi -> bỏ qua `< 5ms`.
+* **Pha 3 (`35% -> 50%`) — `SaveSubsystem` (LevelDB WAL + ZSTD):** Mở `WalStorage` tại `user://saves/slot_0/`, nạp `profile.sst` & `world_delta.sst`, chạy replay nhật ký `.wal`.
+* **Pha 4 (`50% -> 65%`) — `CatalogSubsystem`, `CatalogValidator` & `LocaleSubsystem`:** Nạp JSON trong `res://data/schemas/` vào bộ nhớ `O(1)`, kiểm tra khóa ngoại lúc debug, nạp `.po` vào `TranslationServer` C++.
+* **Pha 5 (`65% -> 80%`) — `ShaderPackSubsystem` & `PsoPrewarmer`:** Kiểm duyệt gói Shader cộng đồng (nếu có) và render `QuadMesh` ẩn qua 2 khung hình ép GPU biên dịch sẵn 100% Shaders.
+* **Pha 6 (`80% -> 100%`) — Cấp Phát Tĩnh 5 Pools & Tải Vùng 1 (`WorldState`):** Cấp phát `ActorPool`, `CompanionPool`, `VfxPool`, `AudioPool`, `FloatingUiPool`, gọi `GameEngine.finalize_subsystem_bindings()` và mở vùng thế giới đầu tiên.
+
+---
+
+## 4. TÁCH BIỆT TẦN SỐ MÔ PHỎNG & HIỂN THỊ (`DECOUPLED 60Hz PHYSICS / 60-90-120Hz RENDER`)
+
+* **Vòng Lặp Vật Lý & Chiến Đấu (`60Hz` cố định):** Khóa `Engine.physics_ticks_per_second = 60` giúp Hitbox, cửa sổ Parry (`0.15s`) và I-Frames chính xác tuyệt đối trên mọi thiết bị và ngăn quá nhiệt CPU.
+* **Tần Số Quét Hiển Thị (`30 / 60 / 90 / 120 FPS`):** Tách rời khỏi Physics Tick, tự động ẩn các mức vượt quá `DisplayServer.screen_get_refresh_rate()`.
+* **Nội Suy Vật Lý (`Physics Interpolation`):** Bật `common/physics_interpolation=true` giúp engine C++ tự nội suy khung hình mượt mà lên 90/120Hz.
+
+---
+
+## 5. VÒNG ĐỜI THIẾT BỊ MOBILE (`PlatformSubsystem`)
+
+1. **Tạm Ẩn Ứng Dụng (`NOTIFICATION_APPLICATION_PAUSED` / `FOCUS_OUT`):** Đặt `get_tree().paused = true`, mute Bus 0 qua `AudioServer`, đồng bộ dữ liệu và gọi `SaveSubsystem.checkpoint_flush_async()` (không giải phóng RAM/Pool để quay lại tức thì trong `0s`).
+2. **Quay Lại (`NOTIFICATION_APPLICATION_RESUMED` / `FOCUS_IN`):** Khôi phục trạng thái âm thanh theo `ConfigSubsystem`, bỏ pause và phát lại `ui_safe_area_updated`.
+3. **Nút Back Android (`NOTIFICATION_WM_GO_BACK_REQUEST`):** Phát `exit_confirmation_requested` qua `SignalSubsystem`.
+4. **Thoát Hẳn (`NOTIFICATION_WM_CLOSE_REQUEST`):** Chặn thoát ngang (`set_auto_accept_quit(false)`), hiện `ShutdownView` chạy tuần tự 4 bước (Pause -> Sync -> Nén ZSTD đồng bộ & đóng file -> `GameEngine.shutdown_all_subsystems()` -> `get_tree().quit()`).
+
+---
+
+## 6. MÃ NGUỒN PRODUCTION ĐẦY ĐỦ (`res://source/engine/kernel/` & `res://source/main.gd`)
+
+### 6.1. `signal_subsystem.gd`
+```gdscript
+# res://source/engine/kernel/signal_subsystem.gd
+class_name SignalSubsystem
+extends SubsystemContract
+
+@warning_ignore("unused_signal")
+signal sync_state_before_save
+@warning_ignore("unused_signal")
+signal exit_confirmation_requested
+@warning_ignore("unused_signal")
+signal render_distance_changed(new_radius_chunks: int)
+@warning_ignore("unused_signal")
+signal vfx_quality_changed(quality_tier: int)
+@warning_ignore("unused_signal")
+signal drs_config_changed(enabled: bool, base_scale: float)
+@warning_ignore("unused_signal")
+signal ui_safe_area_updated(safe_rect: Rect2i)
+@warning_ignore("unused_signal")
+signal region_transition_started(region_id: StringName)
+@warning_ignore("unused_signal")
+signal region_transition_finished(region_id: StringName)
+@warning_ignore("unused_signal")
+signal damage_number_requested(world_pos: Vector3, amount: int, is_crit: bool, tag_key: StringName)
+@warning_ignore("unused_signal")
+signal hit_stop_triggered(duration_sec: float, time_scale: float)
+@warning_ignore("unused_signal")
+signal speech_bubble_requested(target_node: Node3D, text_key: StringName, duration_sec: float)
+```
+
+### 6.2. `config_subsystem.gd`
+```gdscript
+# res://source/engine/kernel/config_subsystem.gd
+class_name ConfigSubsystem
+extends SubsystemContract
+
+const CONFIG_DIR: String = "user://config/"
+const CONFIG_PATH: String = "user://config/preferences.cfg"
+
+var _cfg: ConfigFile = ConfigFile.new()
+
+# Graphics Settings
+var quality_preset: int = 1          # 0: Smooth, 1: Balanced, 2: HD, 3: Ultra, 4: Custom
+var target_fps: int = 60             # 30, 60, 90, 120
+var render_scale: float = 0.85       # 0.60 -> 1.00
+var anti_aliasing: int = 1           # 0: Off, 1: FXAA, 2: MSAA 2x, 3: MSAA 4x
+var shadow_quality: int = 2          # 0: Off, 1: Low (1024), 2: Med (2048), 3: High (4096)
+var chunk_render_distance: int = 4   # 1 -> Max World Chunks (Hard cap 16)
+var vfx_quality: int = 2             # 0: Off, 1: Low, 2: Medium, 3: High
+var show_pet_nametag: bool = true
+var brightness: float = 1.0
+var drs_enabled: bool = true
+
+# Controls & Gyro Settings
+var joystick_fixed: bool = false
+var camera_sensitivity: float = 1.0
+var lock_on_assist_percent: float = 0.65
+var camera_assist_speed: float = 0.50
+var flight_gyro_enabled: bool = true
+var flight_gyro_sensitivity: float = 1.0
+
+# Audio Settings
+var master_volume: float = 1.0
+var bgm_volume: float = 0.8
+var sfx_volume: float = 1.0
+var voice_volume: float = 1.0
+var ui_sfx_enabled: bool = true
+
+# System
+var language_code: String = "vi"
+
+func on_subsystem_init() -> void:
+	if not DirAccess.dir_exists_absolute(CONFIG_DIR):
+		DirAccess.make_dir_recursive_absolute(CONFIG_DIR)
+	load_preferences()
+
+func on_subsystem_ready() -> void:
+	apply_all_settings()
+
+func load_preferences() -> void:
+	if _cfg.load(CONFIG_PATH) != OK:
+		_auto_detect_initial_preset()
+		save_preferences()
+		return
+	quality_preset = int(_cfg.get_value("graphics", "quality_preset", 1))
+	target_fps = int(_cfg.get_value("graphics", "target_fps", 60))
+	render_scale = clampf(float(_cfg.get_value("graphics", "render_scale", 0.85)), 0.60, 1.0)
+	anti_aliasing = clampi(int(_cfg.get_value("graphics", "anti_aliasing", 1)), 0, 3)
+	shadow_quality = clampi(int(_cfg.get_value("graphics", "shadow_quality", 2)), 0, 3)
+	chunk_render_distance = clampi(int(_cfg.get_value("graphics", "chunk_render_distance", 4)), 1, 16)
+	vfx_quality = clampi(int(_cfg.get_value("graphics", "vfx_quality", 2)), 0, 3)
+	show_pet_nametag = bool(_cfg.get_value("graphics", "show_pet_nametag", true))
+	brightness = clampf(float(_cfg.get_value("graphics", "brightness", 1.0)), 0.7, 1.3)
+	drs_enabled = bool(_cfg.get_value("graphics", "drs_enabled", true))
+
+	joystick_fixed = bool(_cfg.get_value("controls", "joystick_fixed", false))
+	camera_sensitivity = clampf(float(_cfg.get_value("controls", "camera_sensitivity", 1.0)), 0.2, 2.0)
+	lock_on_assist_percent = clampf(float(_cfg.get_value("controls", "lock_on_assist_percent", 0.65)), 0.0, 1.0)
+	camera_assist_speed = clampf(float(_cfg.get_value("controls", "camera_assist_speed", 0.50)), 0.0, 1.0)
+	flight_gyro_enabled = bool(_cfg.get_value("controls", "flight_gyro_enabled", true))
+	flight_gyro_sensitivity = clampf(float(_cfg.get_value("controls", "flight_gyro_sensitivity", 1.0)), 0.2, 2.0)
+
+	master_volume = clampf(float(_cfg.get_value("audio", "master_volume", 1.0)), 0.0, 1.0)
+	bgm_volume = clampf(float(_cfg.get_value("audio", "bgm_volume", 0.8)), 0.0, 1.0)
+	sfx_volume = clampf(float(_cfg.get_value("audio", "sfx_volume", 1.0)), 0.0, 1.0)
+	voice_volume = clampf(float(_cfg.get_value("audio", "voice_volume", 1.0)), 0.0, 1.0)
+	ui_sfx_enabled = bool(_cfg.get_value("audio", "ui_sfx_enabled", true))
+
+	language_code = str(_cfg.get_value("system", "language_code", "vi"))
+
+func save_preferences() -> void:
+	_cfg.set_value("graphics", "quality_preset", quality_preset)
+	_cfg.set_value("graphics", "target_fps", target_fps)
+	_cfg.set_value("graphics", "render_scale", render_scale)
+	_cfg.set_value("graphics", "anti_aliasing", anti_aliasing)
+	_cfg.set_value("graphics", "shadow_quality", shadow_quality)
+	_cfg.set_value("graphics", "chunk_render_distance", chunk_render_distance)
+	_cfg.set_value("graphics", "vfx_quality", vfx_quality)
+	_cfg.set_value("graphics", "show_pet_nametag", show_pet_nametag)
+	_cfg.set_value("graphics", "brightness", brightness)
+	_cfg.set_value("graphics", "drs_enabled", drs_enabled)
+
+	_cfg.set_value("controls", "joystick_fixed", joystick_fixed)
+	_cfg.set_value("controls", "camera_sensitivity", camera_sensitivity)
+	_cfg.set_value("controls", "lock_on_assist_percent", lock_on_assist_percent)
+	_cfg.set_value("controls", "camera_assist_speed", camera_assist_speed)
+	_cfg.set_value("controls", "flight_gyro_enabled", flight_gyro_enabled)
+	_cfg.set_value("controls", "flight_gyro_sensitivity", flight_gyro_sensitivity)
+
+	_cfg.set_value("audio", "master_volume", master_volume)
+	_cfg.set_value("audio", "bgm_volume", bgm_volume)
+	_cfg.set_value("audio", "sfx_volume", sfx_volume)
+	_cfg.set_value("audio", "voice_volume", voice_volume)
+	_cfg.set_value("audio", "ui_sfx_enabled", ui_sfx_enabled)
+
+	_cfg.set_value("system", "language_code", language_code)
+	_cfg.save(CONFIG_PATH)
+
+func apply_all_settings() -> void:
+	var max_hw_hz: int = int(DisplayServer.screen_get_refresh_rate())
+	if max_hw_hz <= 0:
+		max_hw_hz = 60
+	Engine.max_fps = mini(target_fps, max_hw_hz)
+
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		vp.scaling_3d_scale = render_scale
+		vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if anti_aliasing == 1 else Viewport.SCREEN_SPACE_AA_DISABLED
+		if anti_aliasing == 2:
+			vp.msaa_3d = Viewport.MSAA_2X
+		elif anti_aliasing == 3:
+			vp.msaa_3d = Viewport.MSAA_4X
+		else:
+			vp.msaa_3d = Viewport.MSAA_DISABLED
+
+	_apply_audio_bus(&"Master", master_volume)
+	_apply_audio_bus(&"BGM", bgm_volume)
+	_apply_audio_bus(&"SFX", sfx_volume)
+	_apply_audio_bus(&"Voice", voice_volume)
+	_apply_audio_bus(&"UI", 1.0 if ui_sfx_enabled else 0.0)
+
+	TranslationServer.set_locale(language_code)
+
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.drs_config_changed.emit(drs_enabled, render_scale)
+		sig.render_distance_changed.emit(chunk_render_distance)
+		sig.vfx_quality_changed.emit(vfx_quality)
+
+func _auto_detect_initial_preset() -> void:
+	var cpu_cores: int = OS.get_processor_count()
+	if cpu_cores <= 4:
+		quality_preset = 0
+		render_scale = 0.70
+		shadow_quality = 1
+		vfx_quality = 1
+		chunk_render_distance = 3
+	elif cpu_cores >= 8:
+		quality_preset = 2
+		render_scale = 0.90
+		shadow_quality = 2
+		vfx_quality = 2
+		chunk_render_distance = 5
+	else:
+		quality_preset = 1
+
+func _apply_audio_bus(bus_name: StringName, linear_vol: float) -> void:
+	var idx: int = AudioServer.get_bus_index(bus_name)
+	if idx < 0:
+		return
+	AudioServer.set_bus_mute(idx, linear_vol <= 0.001)
+	AudioServer.set_bus_volume_db(idx, linear_to_db(maxf(0.0001, linear_vol)))
+```
+
+### 6.3. `platform_subsystem.gd`
+```gdscript
+# res://source/engine/kernel/platform_subsystem.gd
+class_name PlatformSubsystem
+extends SubsystemContract
+
+signal app_suspended
+signal app_resumed
+signal shutdown_started(status_message: String)
+signal shutdown_progress(percent: float, status_message: String)
+
+var _is_suspended: bool = false
+var _is_shutting_down: bool = false
+
+func on_subsystem_init() -> void:
+	get_tree().set_auto_accept_quit(false)
+
+func on_subsystem_ready() -> void:
+	_emit_safe_area()
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT:
+			_handle_background_suspend()
+		NOTIFICATION_APPLICATION_RESUMED, NOTIFICATION_APPLICATION_FOCUS_IN:
+			_handle_foreground_resume()
+		NOTIFICATION_WM_SIZE_CHANGED:
+			_emit_safe_area()
+		NOTIFICATION_WM_GO_BACK_REQUEST:
+			if not _is_shutting_down:
+				var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+				if sig != null:
+					sig.exit_confirmation_requested.emit()
+		NOTIFICATION_WM_CLOSE_REQUEST:
+			request_graceful_shutdown()
+
+func _emit_safe_area() -> void:
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.ui_safe_area_updated.emit(DisplayServer.get_display_safe_area())
+
+func _handle_background_suspend() -> void:
+	if _is_suspended or _is_shutting_down:
+		return
+	_is_suspended = true
+	get_tree().paused = true
+	AudioServer.set_bus_mute(0, true)
+	app_suspended.emit()
+
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.sync_state_before_save.emit()
+
+	var save_sys: SaveSubsystem = GameEngine.get_subsystem(SaveSubsystem) as SaveSubsystem
+	if save_sys != null:
+		save_sys.checkpoint_flush_async()
+
+func _handle_foreground_resume() -> void:
+	if not _is_suspended or _is_shutting_down:
+		return
+	_is_suspended = false
+	var cfg: ConfigSubsystem = GameEngine.get_subsystem(ConfigSubsystem) as ConfigSubsystem
+	var should_mute: bool = (cfg != null and cfg.master_volume <= 0.001)
+	AudioServer.set_bus_mute(0, should_mute)
+	get_tree().paused = false
+	_emit_safe_area()
+	app_resumed.emit()
+
+func request_graceful_shutdown() -> void:
+	if _is_shutting_down:
+		return
+	_is_shutting_down = true
+	shutdown_started.emit("Đang lưu tiến trình và đóng trò chơi an toàn...")
+	await get_tree().process_frame
+
+	shutdown_progress.emit(25.0, "Đang tạm dừng mô phỏng thế giới...")
+	get_tree().paused = true
+	await get_tree().process_frame
+
+	shutdown_progress.emit(50.0, "Đang đồng bộ dữ liệu nhân vật và thế giới...")
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.sync_state_before_save.emit()
+	await get_tree().process_frame
+
+	shutdown_progress.emit(85.0, "Đang nén ZSTD và ghi an toàn xuống bộ nhớ...")
+	var save_sys: SaveSubsystem = GameEngine.get_subsystem(SaveSubsystem) as SaveSubsystem
+	if save_sys != null:
+		save_sys.finalize_and_close()
+	await get_tree().process_frame
+
+	shutdown_progress.emit(100.0, "Hoàn tất! Đang thoát ứng dụng...")
+	GameEngine.shutdown_all_subsystems()
+	await get_tree().create_timer(0.15, true, false, true).timeout
+	get_tree().quit()
+```
+
+### 6.4. `res://source/main.gd` (Boot Orchestrator 6 Pha)
+```gdscript
+# res://source/main.gd
+class_name MainBoot
+extends Node
+
+@export var boot_view_scene: PackedScene
+@export var first_region_path: String = "res://source/gameplay/world/valley_region.tscn"
+@export var resident_materials: Array[Material] = []
+
+var _boot_view: BootView = null
+
+func _ready() -> void:
+	_boot_view = boot_view_scene.instantiate() as BootView
+	add_child(_boot_view)
+	await _run_boot_sequence()
+
+func _run_boot_sequence() -> void:
+	_update_boot(5.0, "Đang khởi tạo lõi hệ thống...")
+	GameEngine.register_subsystem(SignalSubsystem)
+	GameEngine.register_subsystem(ConfigSubsystem)
+	GameEngine.register_subsystem(PlatformSubsystem)
+	GameEngine.register_subsystem(MemorySubsystem)
+	await get_tree().process_frame
+
+	_update_boot(20.0, "Đang kiểm tra bản cập nhật dữ liệu...")
+	var live_ops: LiveOpsSubsystem = GameEngine.register_subsystem(LiveOpsSubsystem) as LiveOpsSubsystem
+	if live_ops != null:
+		await live_ops.execute_boot_patch_check()
+
+	_update_boot(40.0, "Đang khôi phục tiến trình lưu trữ...")
+	GameEngine.register_subsystem(SaveSubsystem)
+	await get_tree().process_frame
+
+	_update_boot(55.0, "Đang nạp dữ liệu cân bằng và ngôn ngữ...")
+	GameEngine.register_subsystem(CatalogSubsystem)
+	GameEngine.register_subsystem(LocaleSubsystem)
+	if OS.is_debug_build():
+		CatalogValidator.validate_all()
+	await get_tree().process_frame
+
+	_update_boot(70.0, "Đang biên dịch trước Shader GPU...")
+	GameEngine.register_subsystem(ShaderPackSubsystem)
+	var prewarmer: PsoPrewarmer = GameEngine.register_subsystem(PsoPrewarmer) as PsoPrewarmer
+	if prewarmer != null:
+		await prewarmer.prewarm_materials(resident_materials)
+
+	_update_boot(85.0, "Đang cấp phát tĩnh các bể đối tượng...")
+	GameEngine.register_subsystem(SpatialCullingSubsystem)
+	GameEngine.register_subsystem(VfxPool)
+	GameEngine.register_subsystem(AudioPool)
+	GameEngine.register_subsystem(ActorPool)
+	GameEngine.register_subsystem(CompanionPool)
+	GameEngine.register_subsystem(FloatingUiPool)
+	await get_tree().process_frame
+
+	GameEngine.finalize_subsystem_bindings()
+
+	_update_boot(95.0, "Đang tải vùng thế giới đầu tiên...")
+	var world_state: WorldState = GameEngine.register_subsystem(WorldState) as WorldState
+	if world_state != null:
+		await world_state.load_region_async(StringName("valley_region"), first_region_path)
+
+	_update_boot(100.0, "Sẵn sàng!")
+	await get_tree().process_frame
+	if is_instance_valid(_boot_view):
+		_boot_view.queue_free()
+		_boot_view = null
+
+func _update_boot(percent: float, msg: String) -> void:
+	if is_instance_valid(_boot_view):
+		_boot_view.set_progress(percent, msg)
+```
+
+
+================================================================================
+# TDD-02: TWO-TIER MEMORY ARCHITECTURE, SEGREGATED POOLS & ASYNC WAL STORAGE
+**DOCUMENT ID:** `TDD-02` | **MODULE PATHS:** `res://source/engine/memory/`, `source/engine/storage/`, `source/engine/rendering/` | **DEPENDENCIES:** `STD-00`, `TDD-01`
+
+> **CHỈ THỊ KỸ THUẬT CHO AI:** Tài liệu này quy định kiến trúc quản lý bộ nhớ RAM 2 tầng (chống OOM Crash trên máy 4GB RAM), 5 bể đối tượng chuyên biệt kế thừa `PoolableContract` và bộ máy lưu trữ cục bộ chuẩn **LevelDB (`WalStorage` dùng `WorkerThreadPool` nén ZSTD bất đồng bộ + Atomic Rename + `SaveableContract` Schema Migration)**.
 
 ---
 
 ## 1. KIẾN TRÚC BỘ NHỚ 2 TẦNG (CHỐNG OOM CRASH TRÊN MÁY 4GB RAM)
 
-Để tránh tình trạng tràn bộ nhớ (Out-Of-Memory Crash) khi mở game trên điện thoại RAM 4GB, toàn bộ tài nguyên của trò chơi được phân tách thành **2 Tầng Bộ Nhớ** nghiêm ngặt:
-
 ### 1.1. Tầng 1 — Bộ Nhớ Thường Trú (`Persistent Resident Memory` — Nạp 1 Lần Lúc Boot)
-* **Thời điểm nạp:** Thực hiện duy nhất 1 lần tại màn hình khởi động (`BootScreen`).
-* **Thời gian tồn tại:** Giữ cố định trên RAM suốt vòng đời ứng dụng, chỉ giải phóng khi người chơi xác nhận thoát game (`Graceful Shutdown`).
-* **Thành phần bao gồm (~350MB – 450MB RAM):**
-  * Toàn bộ mã nguồn `GameEngine` và các `EngineSubsystem`.
-  * Toàn bộ bảng thông số cân bằng (`CatalogSubsystem` từ `schemas/*.json`) và chuỗi bản địa hóa ngắn (`.po` của ngôn ngữ đang chọn).
-  * Mô hình, Rig, AnimationTree và trang bị của **Nhân vật chính (Player)**.
-  * Hệ thống giao diện (`CombatHUD`, `CharacterInventoryOverlay`, `SettingsPanel`, `RadialEmoteWheel`, Font chữ).
-  * Toàn bộ Shaders đã biên dịch sẵn (`ShaderCacheSubsystem` / `PSOPrewarmer`).
-  * **5 Bể Đối Tượng Chuyên Biệt** (`ActorPool`, `CompanionPool`, `VFXPool`, `AudioPool`, `FloatingUIPool`).
+* **Thời điểm nạp:** Thực hiện duy nhất 1 lần tại `BootView`. Giữ cố định trên RAM suốt vòng đời ứng dụng (~350MB–450MB RAM).
+* **Thành phần bao gồm:**
+  * Toàn bộ `GameEngine` và các `SubsystemContract`.
+  * Toàn bộ thông số cân bằng (`CatalogSubsystem` từ `res://data/schemas/*.json`) và chuỗi ngắn (`.po` của 1 ngôn ngữ đang chọn trong `TranslationServer`).
+  * Mô hình, Rig, `AnimationTree` và trang bị của **Nhân vật chính (Player)**.
+  * Hệ thống UI (`CombatHud`, `InventoryView`, `SettingsView`, `EmoteWheel`, Font chữ).
+  * Shaders đã biên dịch sẵn (`PsoPrewarmer`).
+  * **5 Bể Đối Tượng Chuyên Biệt** (`ActorPool`, `CompanionPool`, `VfxPool`, `AudioPool`, `FloatingUiPool`).
 
 ### 1.2. Tầng 2 — Bộ Nhớ Phân Vùng Thế Giới (`Region / Zone Streaming Memory`)
-* **Thời điểm nạp:** Nạp bất đồng bộ qua `ResourceLoader.load_threaded_request()` khi khởi đầu ở Vùng 1 hoặc khi người chơi di chuyển qua Cổng chuyển vùng (Region Portal) sang Vùng 2, Vùng 3...
-* **Thành phần bao gồm:** Địa hình chi tiết, kiến trúc đặc thù, kết cấu (Texture) môi trường, thực vật (`MultiMesh`) và Boss đặc thù của riêng Vùng đó.
+* **Thời điểm nạp:** Nạp bất đồng bộ qua `ResourceLoader.load_threaded_request()` khi khởi đầu ở Vùng 1 hoặc qua Cổng chuyển vùng (`WorldState`).
 * **Quy Trình Chuyển Vùng An Toàn (Zero-Leak Region Transition):**
-  1. Thu hồi toàn bộ thực thể động của Vùng cũ về các Pool (`ActorPool`, `VFXPool`).
-  2. Gỡ bỏ Scene và tài nguyên của Vùng cũ (`queue_free()` + xóa tham chiếu) -> Ép hệ thống thu hồi VRAM/RAM của Vùng cũ trước.
-  3. Nạp tài nguyên Vùng mới vào RAM và biên dịch bổ sung Shader đặc thù (nếu có) trước khi tắt màn hình chuyển cảnh.
+  1. Thu hồi toàn bộ thực thể động của Vùng cũ về các Pool (`ActorPool`, `CompanionPool`, `VfxPool`, `FloatingUiPool`).
+  2. Gọi `SpatialCullingSubsystem.clear_region_buckets()`.
+  3. Gỡ bỏ Scene vùng cũ (`queue_free()`) và chờ 2 khung hình cho hệ thống thu hồi VRAM/RAM trước khi nạp vùng mới.
 
 ---
 
 ## 2. PHÂN LOẠI 5 BỂ ĐỐI TƯỢNG CHUYÊN BIỆT (SEGREGATED TYPED POOLS)
 
-Cấm tuyệt đối việc gộp chung mọi đối tượng vào một bể tổng hợp. Hệ thống tách biệt **5 bể độc lập** theo ngân sách phần cứng Mobile:
+Mọi bể đều kế thừa `SubsystemContract` và quản lý thực thể kế thừa `PoolableContract`:
 
 1. **`ActorPool` (`res://source/gameplay/combat/actor_pool.gd`):**
-   * Quản lý Quái vật chiến đấu (`CombatActor` — tối đa `25` instances) và Vật phẩm rơi (`LootDrop` — tối đa `35` instances).
+   * Quản lý Quái vật chiến đấu (`CombatActor` — tối đa `25` instances) và Vật phẩm rơi (`LootDrop` — tối đa `35` instances). Khi release về pool, thực thể tự gọi `SpatialCullingSubsystem.unregister_visual()` để tránh bug hiển thị ma.
 2. **`CompanionPool` (`res://source/gameplay/companions/companion_pool.gd`):**
    * Quản lý Thú cưng, Linh sủng và Pháp khí/Thú cưỡi bay triệu hồi (`MAX_COMPANION_INSTANCES: int = 6`).
-3. **`VFXPool` (`res://source/engine/rendering/vfx_pool.gd`):**
+3. **`VfxPool` (`res://source/engine/rendering/vfx_pool.gd`):**
    * Quản lý hiệu ứng hạt (`GPUParticles3D`), vệt chém, sóng va chạm với cơ chế **Ring-Buffer** (tự động thu hồi hiệu ứng cũ nhất khi đầy).
-   * Ngân sách tự động co giãn theo cài đặt `vfx_quality`: `OFF = 0` (chỉ giữ vạch cảnh báo đòn đánh đỏ của Boss), `LOW = 15`, `MEDIUM = 30`, `HIGH = 45`.
-4. **`AudioPool` (`res://source/engine/core/audio_pool.gd`):**
-   * Quản lý `20` kênh phát âm thanh 3D (`AudioStreamPlayer3D`) với chính sách **Priority Stealing** (ưu tiên âm thanh của Player, ghi đè kênh ở xa Camera nhất khi đầy).
-5. **`FloatingUIPool` (`res://source/gameplay/interface/floating_ui_pool.gd`):**
-   * Quản lý nhãn số sát thương 2D (`35` instances), thanh máu quái thường hiện tạm 3 giây (`20` instances), và bong bóng thoại nổi `SpeechBubble` (`8` instances).
+   * Ngân sách tự động co giãn theo `vfx_quality`: `OFF = 0` (chỉ giữ vạch cảnh báo đòn đánh đỏ của Boss), `LOW = 15`, `MEDIUM = 30`, `HIGH = 45`.
+4. **`AudioPool` (`res://source/engine/kernel/audio_pool.gd`):**
+   * Quản lý `20` kênh `AudioStreamPlayer3D` + kênh `AudioStreamPolyphonic` với chính sách **Priority Stealing** (ưu tiên âm thanh Player, ghi đè kênh xa Camera nhất khi đầy) và định tuyến vào `AudioServer` Buses (`BGM`, `SFX`, `Voice`, `UI`).
+5. **`FloatingUiPool` (`res://source/gameplay/ui/floating_ui_pool.gd`):**
+   * Quản lý nhãn số sát thương 2D (`35` instances), thanh máu quái thường 3s (`20` instances), và bong bóng thoại nổi `SpeechBubble` (`8` instances).
 
 ---
 
 ## 3. QUY HOẠCH BỘ NHỚ THIẾT BỊ (`user://`)
 
-Mọi tệp tin tạo ra trên máy người chơi bắt buộc nằm gọn trong 5 thư mục chuyên biệt dưới đây, cấm ghi rác ra thư mục gốc `user://`:
+Mọi tệp tin tạo ra trên máy người chơi bắt buộc nằm gọn trong 6 thư mục chuyên biệt dưới đây:
 
 ```text
 user://
 ├── saves/                                       [Tiến trình người chơi - Bảo vệ 3 lớp SST + Backup + WAL]
 │   ├── slots_index.bin                          (Tóm tắt các Slot: Cấp độ, Vùng hiện tại, Thời gian chơi)
 │   └── slot_0/
-│       ├── profile.sst                          (Chỉ số nhân vật, trang bị, túi đồ, kỹ năng, Pet nén ZSTD)
-│       ├── profile_backup.sst                   (Bản dự phòng an toàn của lần nén thành công liền trước)
+│       ├── profile.sst                          (Chỉ số nhân vật, trang bị, túi đồ, Pet nén ZSTD)
+│       ├── profile_backup.sst                   (Bản dự phòng an toàn liền trước)
 │       ├── world_delta.sst                      (Biến động thế giới: rương đã mở, Boss đã hạ nén ZSTD)
 │       ├── world_delta_backup.sst               (Bản dự phòng an toàn của thế giới)
-│       └── active.wal                           (Nhật ký ghi nối tiếp thời gian thực + Checksum 32-bit)
-│
+│       ├── active.wal                           (Nhật ký ghi nối tiếp profile + Checksum 32-bit)
+│       └── world_active.wal                     (Nhật ký ghi nối tiếp world_delta)
 ├── patches/                                     [Cập nhật nóng từ CDN - Rolling Single File]
-│   ├── manifest.json                            (Lưu patch_version hiện tại & mã SHA-256 chuẩn)
-│   └── active_patch.pck                         (Duy nhất 1 gói vá tích lũy đã mã hóa AES-256)
-│
+│   ├── manifest.json                            (Lưu patch_version & mã SHA-256 chuẩn)
+│   └── active_patch.pck                         (Duy nhất 1 gói vá tích lũy)
 ├── config/                                      [Cấu hình người dùng]
 │   └── preferences.cfg                          (Đồ họa, Culling Radius, Gyroscope, Âm thanh, Bố cục HUD)
-│
+├── shader_packs/                                [Gói Shader cộng đồng - Whitelist]
+│   └── active_pack.cfg
 ├── cache/                                       [Bộ nhớ đệm tạm - An toàn để xóa khi dọn rác]
-│   └── web_banners/                             (Hình ảnh sự kiện tải từ trang Web tĩnh)
-│
+│   └── web_banners/
 └── logs/                                        [Nhật ký vận hành]
-    └── session_latest.log                       (Ghi nhận cảnh báo/lỗi runtime để chẩn đoán)
+    └── session_latest.log
 ```
 
 ---
 
-## 4. MÃ NGUỒN PRODUCTION ĐẦY ĐỦ (`MemorySubsystem`, `BinaryWalStorage` & `SaveSubsystem`)
+## 4. MÃ NGUỒN PRODUCTION ĐẦY ĐỦ (`MemorySubsystem`, `WalStorage`, `SaveSubsystem`, `VfxPool`)
 
-### 4.1. `res://source/engine/memory/memory_subsystem.gd` (Giám Sát RAM & Dynamic Resolution)
+### 4.1. `res://source/engine/memory/memory_subsystem.gd`
 ```gdscript
+# res://source/engine/memory/memory_subsystem.gd
 class_name MemorySubsystem
-extends EngineSubsystem
+extends SubsystemContract
 
 const CHECK_INTERVAL_SEC: float = 5.0
 const MIN_DYNAMIC_SCALE: float = 0.60
@@ -799,8 +1302,10 @@ var _base_render_scale: float = 0.85
 var _current_dynamic_scale: float = 0.85
 var _drs_enabled: bool = true
 
-func on_subsystem_init(_engine: GameEngine) -> void:
-	_elapsed = 0.0
+func on_subsystem_ready() -> void:
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.drs_config_changed.connect(configure_drs)
 
 func configure_drs(enabled: bool, base_scale: float) -> void:
 	_drs_enabled = enabled
@@ -809,7 +1314,7 @@ func configure_drs(enabled: bool, base_scale: float) -> void:
 	_apply_viewport_scale(_current_dynamic_scale)
 
 func _process(delta: float) -> void:
-	if not _drs_enabled:
+	if not _drs_enabled or get_tree().paused:
 		return
 	_elapsed += delta
 	if _elapsed < CHECK_INTERVAL_SEC:
@@ -837,12 +1342,14 @@ func _apply_viewport_scale(scale_val: float) -> void:
 		vp.scaling_3d_scale = scale_val
 ```
 
-### 4.2. `res://source/engine/storage/binary_wal_storage.gd` (Lõi LevelDB: WAL CRC32 + ZSTD Atomic Write)
+### 4.2. `res://source/engine/storage/wal_storage.gd` (Async `WorkerThreadPool` Compaction + ZSTD Atomic Write)
 ```gdscript
-class_name BinaryWalStorage
+# res://source/engine/storage/wal_storage.gd
+class_name WalStorage
 extends RefCounted
 
 const MAGIC_HEADER: int = 0x47444C44 # "GDLD"
+const STORAGE_FORMAT_VERSION: int = 1
 
 var _sst_path: String = ""
 var _backup_path: String = ""
@@ -850,6 +1357,8 @@ var _wal_path: String = ""
 var _memtable: Dictionary[String, Variant] = {}
 var _wal_file: FileAccess = null
 var _is_dirty: bool = false
+var _io_mutex: Mutex = Mutex.new()
+var _compaction_in_flight: bool = false
 
 func configure_paths(sst_file: String, backup_file: String, wal_file: String) -> void:
 	_sst_path = sst_file
@@ -866,6 +1375,7 @@ func open() -> void:
 	_open_wal_append()
 
 func put(key: String, value: Variant, immediate_flush: bool = false) -> void:
+	_io_mutex.lock()
 	_memtable[key] = value
 	_is_dirty = true
 	if _wal_file != null:
@@ -878,20 +1388,50 @@ func put(key: String, value: Variant, immediate_flush: bool = false) -> void:
 		_wal_file.store_buffer(payload)
 		if immediate_flush:
 			_wal_file.flush()
+	_io_mutex.unlock()
 
 func get_value(key: String, default_value: Variant = null) -> Variant:
-	return _memtable.get(key, default_value)
+	_io_mutex.lock()
+	var val: Variant = _memtable.get(key, default_value)
+	_io_mutex.unlock()
+	return val
 
-func compact_to_sstable() -> bool:
+func compact_to_sstable_async() -> void:
+	_io_mutex.lock()
+	if _compaction_in_flight or (not _is_dirty and FileAccess.file_exists(_sst_path)):
+		_io_mutex.unlock()
+		return
+	_compaction_in_flight = true
+	var snapshot: Dictionary = _memtable.duplicate(true)
+	_io_mutex.unlock()
+
+	WorkerThreadPool.add_task(func() -> void:
+		_write_snapshot_to_disk(snapshot)
+	)
+
+func compact_to_sstable_sync() -> bool:
+	_io_mutex.lock()
 	if not _is_dirty and FileAccess.file_exists(_sst_path):
+		_io_mutex.unlock()
 		return true
+	var snapshot: Dictionary = _memtable.duplicate(true)
+	_io_mutex.unlock()
+	return _write_snapshot_to_disk(snapshot)
 
-	var raw_bytes: PackedByteArray = var_to_bytes(_memtable)
+func _write_snapshot_to_disk(snapshot: Dictionary) -> bool:
+	var envelope: Dictionary = {
+		"format_ver": STORAGE_FORMAT_VERSION,
+		"data": snapshot
+	}
+	var raw_bytes: PackedByteArray = var_to_bytes(envelope)
 	var compressed: PackedByteArray = raw_bytes.compress(FileAccess.COMPRESSION_ZSTD)
 	var temp_path: String = _sst_path + ".tmp"
 
 	var out_file: FileAccess = FileAccess.open(temp_path, FileAccess.WRITE)
 	if out_file == null:
+		_io_mutex.lock()
+		_compaction_in_flight = false
+		_io_mutex.unlock()
 		return false
 
 	out_file.store_32(MAGIC_HEADER)
@@ -901,11 +1441,11 @@ func compact_to_sstable() -> bool:
 	out_file.flush()
 	out_file.close()
 
+	_io_mutex.lock()
 	if FileAccess.file_exists(_sst_path):
 		if FileAccess.file_exists(_backup_path):
 			DirAccess.remove_absolute(_backup_path)
 		DirAccess.rename_absolute(_sst_path, _backup_path)
-
 	DirAccess.rename_absolute(temp_path, _sst_path)
 
 	if _wal_file != null:
@@ -914,16 +1454,19 @@ func compact_to_sstable() -> bool:
 	if reset_wal != null:
 		reset_wal.close()
 	_open_wal_append()
-
 	_is_dirty = false
+	_compaction_in_flight = false
+	_io_mutex.unlock()
 	return true
 
 func close() -> void:
-	compact_to_sstable()
+	compact_to_sstable_sync()
+	_io_mutex.lock()
 	if _wal_file != null:
 		_wal_file.flush()
 		_wal_file.close()
 		_wal_file = null
+	_io_mutex.unlock()
 
 func _load_sstable(path: String) -> bool:
 	if not FileAccess.file_exists(path):
@@ -943,7 +1486,10 @@ func _load_sstable(path: String) -> bool:
 	var decompressed: PackedByteArray = compressed.decompress(original_size, FileAccess.COMPRESSION_ZSTD)
 	var parsed: Variant = bytes_to_var(decompressed)
 	if parsed is Dictionary:
-		_memtable.assign(parsed)
+		if parsed.has("data") and parsed["data"] is Dictionary:
+			_memtable.assign(parsed["data"])
+		else:
+			_memtable.assign(parsed)
 		return true
 	return false
 
@@ -986,14 +1532,15 @@ func _compute_checksum(data: PackedByteArray) -> int:
 
 ### 4.3. `res://source/engine/storage/save_subsystem.gd`
 ```gdscript
+# res://source/engine/storage/save_subsystem.gd
 class_name SaveSubsystem
-extends EngineSubsystem
+extends SubsystemContract
 
-var _profile_store: BinaryWalStorage = BinaryWalStorage.new()
-var _world_delta_store: BinaryWalStorage = BinaryWalStorage.new()
+var _profile_store: WalStorage = WalStorage.new()
+var _world_delta_store: WalStorage = WalStorage.new()
 var _active_slot: int = 0
 
-func on_subsystem_init(_engine: GameEngine) -> void:
+func on_subsystem_init() -> void:
 	load_slot(0)
 
 func load_slot(slot_index: int) -> void:
@@ -1024,9 +1571,31 @@ func put_world_delta(key: String, value: Variant, critical: bool = false) -> voi
 func get_world_delta(key: String, default_val: Variant = null) -> Variant:
 	return _world_delta_store.get_value(key, default_val)
 
-func checkpoint_flush() -> void:
-	_profile_store.compact_to_sstable()
-	_world_delta_store.compact_to_sstable()
+func save_contract_object(saveable: SaveableContract, is_world_state: bool = false) -> void:
+	if saveable == null:
+		return
+	var save_key: String = saveable.get_save_key()
+	if save_key.is_empty():
+		return
+	var payload: Dictionary = saveable.serialize_state()
+	if is_world_state:
+		put_world_delta(save_key, payload, true)
+	else:
+		put_profile(save_key, payload, true)
+
+func load_contract_object(saveable: SaveableContract, is_world_state: bool = false) -> void:
+	if saveable == null:
+		return
+	var save_key: String = saveable.get_save_key()
+	if save_key.is_empty():
+		return
+	var raw: Variant = get_world_delta(save_key, null) if is_world_state else get_profile(save_key, null)
+	if raw is Dictionary:
+		saveable.deserialize_state(raw)
+
+func checkpoint_flush_async() -> void:
+	_profile_store.compact_to_sstable_async()
+	_world_delta_store.compact_to_sstable_async()
 
 func finalize_and_close() -> void:
 	_profile_store.close()
@@ -1036,63 +1605,124 @@ func on_subsystem_shutdown() -> void:
 	finalize_and_close()
 ```
 
+### 4.4. `res://source/engine/rendering/vfx_pool.gd` (Ring-Buffer + `GPUParticles3D`)
+```gdscript
+# res://source/engine/rendering/vfx_pool.gd
+class_name VfxPool
+extends SubsystemContract
+
+const MAX_HARD_BUDGET: int = 45
+
+var _prefabs: Dictionary[StringName, PackedScene] = {}
+var _pools: Dictionary[StringName, Array] = {}
+var _cursors: Dictionary[StringName, int] = {}
+var _active_budget: int = 30
+
+func on_subsystem_ready() -> void:
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.vfx_quality_changed.connect(_on_vfx_quality_changed)
+
+func register_vfx_prefab(vfx_id: StringName, scene: PackedScene, count: int) -> void:
+	if vfx_id.is_empty() or scene == null:
+		return
+	_prefabs[vfx_id] = scene
+	var list: Array[PoolableContract] = []
+	var clamped_count: int = clampi(count, 1, MAX_HARD_BUDGET)
+	for i: int in range(clamped_count):
+		var inst: PoolableContract = scene.instantiate() as PoolableContract
+		if inst == null:
+			continue
+		inst.on_pool_release()
+		add_child(inst)
+		list.append(inst)
+	_pools[vfx_id] = list
+	_cursors[vfx_id] = 0
+
+func spawn_vfx(vfx_id: StringName, world_pos: Vector3, context: Dictionary = {}, is_boss_telegraph: bool = false) -> PoolableContract:
+	if _active_budget <= 0 and not is_boss_telegraph:
+		return null
+	if not _pools.has(vfx_id):
+		return null
+	var list: Array = _pools[vfx_id]
+	if list.is_empty():
+		return null
+
+	var cursor: int = _cursors[vfx_id]
+	var limit: int = mini(list.size(), _active_budget if not is_boss_telegraph else list.size())
+	if limit <= 0:
+		return null
+
+	var selected: PoolableContract = list[cursor % limit] as PoolableContract
+	_cursors[vfx_id] = (cursor + 1) % limit
+	if selected.is_pool_active():
+		selected.on_pool_release()
+	selected.global_position = world_pos
+	selected.on_pool_acquire(context)
+	return selected
+
+func release_all_vfx() -> void:
+	for list: Array in _pools.values():
+		for item: Variant in list:
+			var p: PoolableContract = item as PoolableContract
+			if is_instance_valid(p) and p.is_pool_active():
+				p.on_pool_release()
+
+func _on_vfx_quality_changed(quality_tier: int) -> void:
+	match quality_tier:
+		0: _active_budget = 0
+		1: _active_budget = 15
+		2: _active_budget = 30
+		_: _active_budget = 45
+```
+
 
 ================================================================================
-# TDD-03: 3-TIER SMART CULLING, MULTIMESH & MOBILE SHADERS
-**DOCUMENT ID:** `TDD-03` | **MODULE PATHS:** `res://source/engine/spatial/`, `source/engine/rendering/`, `content/shaders/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`
+# TDD-03: 3-TIER SMART CULLING, MULTIMESH, SHADERS & SHADER PACKS
+**DOCUMENT ID:** `TDD-03` | **MODULE PATHS:** `res://source/engine/spatial/`, `source/engine/rendering/`, `assets/shaders/` | **DEPENDENCIES:** `STD-00`, `TDD-01`, `TDD-02`
 
-> **CHỈ THỊ KỸ THUẬT CHO AI:** Tài liệu này quy định kiến trúc tối ưu hóa kết xuất (Rendering Optimization) cho GPU di động (Adreno, Mali, Apple GPU). Mọi thực thể, địa hình, thực vật và hiệu ứng phải vận hành qua **Hệ Thống Ẩn/Hiện Thông Minh 3 Tầng + Culling Độ Cao Khi Bay** để không bao giờ lãng phí sức mạnh GPU/CPU vẽ các vật thể nằm sau lưng Camera hoặc bị che khuất sau núi/tường, kết hợp **Quản Lý MultiMesh Tự Động (GPU Instancing)** và **Biên Dịch Trước Shader (`PSOPrewarmer`)**.
+> **CHỈ THỊ KỸ THUẬT CHO AI:** Mọi thực thể, địa hình, thực vật và hiệu ứng phải vận hành qua **Hệ Thống Ẩn/Hiện Thông Minh 3 Tầng + Culling Độ Cao Khi Bay** kết hợp **C++ RenderingServer (`visibility_range`, `MultiMesh`, `OcclusionCulling`)** và **Biên Dịch Trước Shader (`PsoPrewarmer`)**.
 
 ---
 
 ## 1. HỆ THỐNG ẨN/HIỆN THÔNG MINH 3 TẦNG + ALTITUDE CULLING
 
 ### 1.1. Tầng 1 — Lọc Bán Kính Lưới Tọa Độ (`SpatialCullingSubsystem` — Ô lưới `32.0m x 32.0m`)
-* **Bản Chất Chunk (Tuyệt đối không phải Map `.tscn`):**
-  * Ô lưới `32.0m x 32.0m` (`Vector2i(chunk_x, chunk_z)`) chỉ là vùng không gian ảo lọc Bật/Tắt hiển thị quanh Player, **không có quyền thay đổi dữ liệu thế giới**.
-* **Giới Hạn Bán Kính Động Theo Thế Giới (`Dynamic Max Render Distance`):**
-  * Giá trị thấp nhất: **`1` Chunk (`32m`)** dành cho máy cấu hình yếu.
-  * Giá trị tối đa: Tự động tính theo bán kính thực tế của Vùng bản đồ hiện tại (`ceil(region_radius / 32.0)`), với **trần an toàn phần cứng tối đa là `16` Chunks (`512m` bán kính / hơn `1km` đường kính)** để không gây tràn RAM (OOM) trên điện thoại.
-  * **HLOD Chân Trời (`Distant Landmark Proxy`):** Các ngọn núi khổng lồ hoặc tháp cao nằm xa hơn `512m` (ngoài tầm của Chunk) dùng mô hình siêu nhẹ (`HLOD` dưới 300 đa giác) luôn hiển thị ở đường chân trời để tạo cảm giác thế giới rộng vô tận.
-* **Culling Độ Cao Khi Bay (`Dynamic Altitude Culling`):**
-  * Khi người chơi kích hoạt **Hệ thống Bay / Ngự Kiếm** và bay lên độ cao lớn (`altitude_above_ground > 25.0m`), hệ thống tự động ẩn các lớp `MultiMesh` chi tiết nhỏ sát mặt đất (thảm cỏ li ti, đá vụn nhỏ) vì từ trên cao không nhìn thấy, giúp giữ vững `60/90/120 FPS` khi nhìn toàn cảnh từ trên trời.
+* **Cảnh tĩnh:** Ưu tiên gắn **`GeometryInstance3D.visibility_range_begin / end`** để C++ `RenderingServer` tự lọc hiển thị theo khoảng cách mà không tốn vòng lặp GDScript.
+* **Cảnh động & Micro-detail (`32.0m x 32.0m`):** Ô lưới ảo chỉ lọc Bật/Tắt hiển thị quanh Player từ **`1` Chunk (`32m`)** đến trần phần cứng **`16` Chunks (`512m` bán kính)**.
+* **HLOD Chân Trời (`Distant Landmark Proxy`):** Núi/tháp xa hơn `512m` dùng mô hình `< 300` đa giác luôn hiển thị ở chân trời.
+* **Culling Độ Cao Khi Bay (`altitude > 25.0m`):** Khi bay cao hơn `25.0m` so với mặt đất, tự động ẩn các cụm `MultiMesh` cỏ/đá nhỏ dưới đất để giữ vững `60/90/120 FPS`.
 
 ### 1.2. Tầng 2 — Tự Động Ẩn Vật Thể Nằm Sau Lưng Camera (`Frustum & Back-Camera Culling`)
-* Các cụm cảnh vật động, Props và Quái vật gắn **`VisibleOnScreenNotifier3D`** (kèm hộp bao `AABB` khớp kích thước thực).
-* **Khi trượt ra sau lưng Camera (`screen_exited`):**
-  * Tắt cập nhật xương hoạt ảnh (`AnimationTree.active = false`).
-  * Giảm tần suất cập nhật AI từ `60Hz` xuống **`5Hz`** (chỉ kiểm tra khoảng cách di chuyển cơ bản).
-  * Tắt các hiệu ứng hạt phụ trợ trên người thực thể đó.
-* **Khi quay lại góc nhìn Camera (`screen_entered`):** Khôi phục ngay lập tức `AnimationTree.active = true` và AI `60Hz`.
+* Gắn **`VisibleOnScreenNotifier3D`** khớp AABB lên cụm cảnh động và Quái vật:
+  * Khi `screen_exited`: tắt `AnimationTree.active = false`, hạ AI từ `60Hz` xuống **`5Hz`**, tắt hạt phụ trợ.
+  * Khi `screen_entered`: khôi phục ngay `AnimationTree.active = true` và AI `60Hz`.
 
 ### 1.3. Tầng 3 — Tự Động Ẩn Vật Thể Bị Che Khuất Phía Trước (`Occlusion Culling`)
-* Kích hoạt `rendering/occlusion_culling/use_occlusion_culling = true` trong `project.godot`.
-* Lồng ghép các nút **`OccluderInstance3D`** (`BoxOccluder3D` / `PolygonOccluder3D`) bên trong các vách núi, tường thành, tòa nhà lớn để GPU loại bỏ 100% Draw Calls của các đối tượng nằm phía sau vật cản.
+* Bật `rendering/occlusion_culling/use_occlusion_culling = true` trong `project.godot` và đặt **`OccluderInstance3D`** (`BoxOccluder3D` / `PolygonOccluder3D`) bên trong vách núi, tường thành, tòa nhà lớn.
 
 ---
 
 ## 2. HỆ THỐNG QUẢN LÝ `MULTIMESH` TỰ ĐỘNG (`GPU INSTANCING`)
 
-1. **Rải Cảnh Quan & Địa Hình Tự Động (`ProceduralMultiMeshScatter`):**
-   * Gom toàn bộ cây cối, bụi cỏ, đá vụn cùng loại vào các **`MultiMeshInstance3D`** phân theo từng ô lưới `32.0m x 32.0m` và gắn thẻ loại chi tiết (`DETAIL_GRASS`, `DETAIL_ROCK`, `DETAIL_TREE`) để hỗ trợ Altitude Culling khi bay.
-   * Dựa trên độ cao `Y` và pháp tuyến địa hình (`Normal`), tự động rải cỏ ở đất bằng (`normal.y > 0.85`), rải đá ở vách dốc (`normal.y <= 0.85`), xoay ngẫu nhiên quanh trục `Y` và biến thiên tỷ lệ (`0.8x` – `1.25x`), chỉ tốn **1 Draw Call** cho hàng ngàn vật thể.
-2. **Quản Lý Đàn Quái Số Lượng Lớn Bằng `MultiMesh` (`SwarmMultiMeshController`):**
-   * Các bầy sinh vật số lượng lớn (50–200 con) dùng `MultiMeshInstance3D` kết hợp **Vertex Animation Texture (VAT)** trong Shader; toàn bộ chuyển động được tính trên GPU qua `instance_custom` (`frame_offset`, `anim_state`), chỉ tốn **1 Draw Call duy nhất**.
+1. **`MultiMeshScatter` (`res://source/engine/rendering/multimesh_scatter.gd`):** Gom cây cối, bụi cỏ, đá vụn vào `MultiMeshInstance3D` theo ô `32m x 32m` (`RenderingServer.multimesh_instance_set_transform()`), gắn thẻ micro-detail để hỗ trợ Altitude Culling.
+2. **`SwarmMultiMesh` (`res://source/gameplay/actors/swarm_multimesh.gd`):** Quản lý bầy sinh vật 50–200 con bằng `MultiMeshInstance3D` + **Vertex Animation Texture (VAT)** truyền `frame_offset`, `anim_state` qua `instance_custom` (chỉ tốn **1 Draw Call**).
 
 ---
 
-## 3. MÃ NGUỒN PRODUCTION: `SpatialCullingSubsystem` & `PSOPrewarmer`
+## 3. MÃ NGUỒN PRODUCTION: `SpatialCullingSubsystem`, `PsoPrewarmer` & 3 SHADERS MOBILE
 
-### 3.1. `res://source/engine/spatial/spatial_culling_subsystem.gd`
+### 3.1. `res://source/engine/spatial/spatial_culling_subsystem.gd` ($O(1)$ Set + Pool Safe Unregister)
 ```gdscript
+# res://source/engine/spatial/spatial_culling_subsystem.gd
 class_name SpatialCullingSubsystem
-extends EngineSubsystem
+extends SubsystemContract
 
 const CHUNK_SIZE: float = 32.0
 const HARD_MAX_CHUNKS: int = 16
 
 var _buckets: Dictionary[Vector2i, Array] = {}
-var _micro_detail_nodes: Array[Node3D] = []
+var _micro_detail_set: Dictionary[Node3D, bool] = {}
 var _visible_cells: Dictionary[Vector2i, bool] = {}
 var _last_center_cell: Vector2i = Vector2i(999999, 999999)
 var _region_max_chunks: int = 8
@@ -1112,9 +1742,16 @@ func register_visual(visual_node: Node3D, world_pos: Vector3, is_micro_ground_de
 		_buckets[cell] = list
 	_buckets[cell].append(visual_node)
 	if is_micro_ground_detail:
-		_micro_detail_nodes.append(visual_node)
+		_micro_detail_set[visual_node] = true
 	_apply_node_state(visual_node, _visible_cells.has(cell), is_micro_ground_detail)
 	return cell
+
+func unregister_visual(visual_node: Node3D, cell: Vector2i) -> void:
+	if _buckets.has(cell):
+		_buckets[cell].erase(visual_node)
+		if _buckets[cell].is_empty():
+			_buckets.erase(cell)
+	_micro_detail_set.erase(visual_node)
 
 func relocate_dynamic_visual(visual_node: Node3D, old_cell: Vector2i, new_pos: Vector3) -> Vector2i:
 	var new_cell: Vector2i = world_to_cell(new_pos)
@@ -1126,7 +1763,8 @@ func relocate_dynamic_visual(visual_node: Node3D, old_cell: Vector2i, new_pos: V
 		var list: Array[Node3D] = []
 		_buckets[new_cell] = list
 	_buckets[new_cell].append(visual_node)
-	_apply_node_state(visual_node, _visible_cells.has(new_cell), false)
+	var is_micro: bool = _micro_detail_set.has(visual_node)
+	_apply_node_state(visual_node, _visible_cells.has(new_cell), is_micro)
 	return new_cell
 
 func update_culling_window(player_pos: Vector3, requested_chunks: int, altitude_above_ground: float = 0.0, force_refresh: bool = false) -> void:
@@ -1169,15 +1807,18 @@ func _set_cell_active(cell: Vector2i, active: bool) -> void:
 	if not _buckets.has(cell):
 		return
 	var nodes: Array = _buckets[cell]
-	for node: Node3D in nodes:
+	for item: Variant in nodes:
+		var node: Node3D = item as Node3D
 		if is_instance_valid(node):
-			var is_micro: bool = _micro_detail_nodes.has(node)
+			var is_micro: bool = _micro_detail_set.has(node)
 			_apply_node_state(node, active, is_micro)
 
 func _apply_node_state(node: Node3D, in_range: bool, is_micro: bool) -> void:
 	var final_visible: bool = in_range
 	if is_micro and _micro_details_hidden_by_altitude:
 		final_visible = false
+	if node is CullableContract:
+		(node as CullableContract).on_culling_visibility_changed(final_visible)
 	if node.visible == final_visible:
 		return
 	node.visible = final_visible
@@ -1185,19 +1826,16 @@ func _apply_node_state(node: Node3D, in_range: bool, is_micro: bool) -> void:
 
 func clear_region_buckets() -> void:
 	_buckets.clear()
-	_micro_detail_nodes.clear()
+	_micro_detail_set.clear()
 	_visible_cells.clear()
 	_last_center_cell = Vector2i(999999, 999999)
 ```
 
----
-
-## 4. MÃ NGUỒN PRODUCTION: `PSOPrewarmer` & 3 SHADERS MOBILE
-
-### 4.1. `res://source/engine/rendering/pso_prewarmer.gd` (Biên Dịch Trước 100% Shaders Lúc Boot)
+### 3.2. `res://source/engine/rendering/pso_prewarmer.gd`
 ```gdscript
-class_name PSOPrewarmer
-extends EngineSubsystem
+# res://source/engine/rendering/pso_prewarmer.gd
+class_name PsoPrewarmer
+extends SubsystemContract
 
 func prewarm_materials(materials: Array[Material]) -> void:
 	if materials.is_empty():
@@ -1224,7 +1862,7 @@ func prewarm_materials(materials: Array[Material]) -> void:
 	staging_root.queue_free()
 ```
 
-### 4.2. `res://content/shaders/toon_mobile.gdshader` (Cel-Shading 2 Nấc + Hit Flash + Trạng Thái Băng)
+### 3.3. `res://assets/shaders/toon_mobile.gdshader`
 ```glsl
 shader_type spatial;
 render_mode cull_back, diffuse_toon, specular_toon;
@@ -1245,11 +1883,8 @@ void fragment() {
 	float rim = pow(ndotv, rim_power);
 	base_col += rim_color.rgb * rim * 0.35;
 
-	// Hiệu ứng đóng băng toàn thân
 	vec3 ice_tint = vec3(0.45, 0.82, 1.0);
 	base_col = mix(base_col, mix(base_col, ice_tint, 0.65) + vec3(0.15), freeze_amount);
-
-	// Hiệu ứng nháy trắng khi trúng đòn
 	base_col = mix(base_col, vec3(1.0, 0.96, 0.9), hit_flash);
 
 	ALBEDO = base_col;
@@ -1263,7 +1898,7 @@ void light() {
 }
 ```
 
-### 4.3. `res://content/shaders/vegetation_wind.gdshader` (Gió Thực Vật MultiMesh 1 Draw Call)
+### 3.4. `res://assets/shaders/vegetation_wind.gdshader`
 ```glsl
 shader_type spatial;
 render_mode cull_disabled, diffuse_toon;
@@ -1294,7 +1929,7 @@ void fragment() {
 }
 ```
 
-### 4.4. `res://content/shaders/stylized_water.gdshader` (Mặt Nước & Bọt Bờ Tối Ưu Mobile)
+### 3.5. `res://assets/shaders/stylized_water.gdshader` (Cross-Backend Depth + Fallback Không Depth)
 ```glsl
 shader_type spatial;
 render_mode cull_back, blend_mix;
@@ -1303,6 +1938,7 @@ uniform sampler2D DEPTH_TEXTURE : hint_depth_texture, filter_linear_mipmap;
 uniform sampler2D normal_map_a : hint_normal, filter_linear_mipmap;
 uniform sampler2D normal_map_b : hint_normal, filter_linear_mipmap;
 
+uniform bool use_depth_foam = true;
 uniform vec4 shallow_color : source_color = vec4(0.18, 0.68, 0.78, 0.78);
 uniform vec4 deep_color : source_color = vec4(0.04, 0.24, 0.42, 0.94);
 uniform vec4 foam_color : source_color = vec4(0.95, 0.98, 1.0, 0.92);
@@ -1315,11 +1951,20 @@ void fragment() {
 	vec3 n_b = texture(normal_map_b, uv_b).rgb;
 	NORMAL_MAP = normalize(mix(n_a, n_b, 0.5));
 
-	float raw_depth = texture(DEPTH_TEXTURE, SCREEN_UV).r;
-	vec3 ndc = vec3(SCREEN_UV * 2.0 - 1.0, raw_depth);
-	vec4 view_pos = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
-	view_pos.xyz /= view_pos.w;
-	float water_depth = max(0.0, VERTEX.z - view_pos.z);
+	float water_depth = 2.0;
+	if (use_depth_foam) {
+		float raw_depth = texture(DEPTH_TEXTURE, SCREEN_UV).r;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		vec3 ndc = vec3(SCREEN_UV * 2.0 - 1.0, raw_depth * 2.0 - 1.0);
+#else
+		vec3 ndc = vec3(SCREEN_UV * 2.0 - 1.0, raw_depth);
+#endif
+		vec4 view_pos = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
+		view_pos.xyz /= view_pos.w;
+		water_depth = max(0.0, VERTEX.z - view_pos.z);
+	} else {
+		water_depth = clamp(COLOR.r * 4.0, 0.0, 4.0);
+	}
 
 	float depth_factor = clamp(water_depth / 4.0, 0.0, 1.0);
 	vec4 water_col = mix(shallow_color, deep_color, depth_factor);
@@ -1334,62 +1979,36 @@ void fragment() {
 
 ---
 
-## 5. HỆ THỐNG GÓI SHADER CỘNG ĐỒNG (`ShaderPackSubsystem`)
+## 4. HỆ THỐNG GÓI SHADER CỘNG ĐỒNG (`ShaderPackSubsystem`)
 
-### 5.1. Cấu Trúc Thư Mục `user://shader_packs/` (Hỗ Trợ Song Song Folder & `.zip`)
-Người chơi có thể tải các gói Shader (`.zip`) từ cổng Wiki của trò chơi hoặc tạo trực tiếp thư mục giải nén trong `user://shader_packs/` để tùy biến đồ họa từ siêu nhẹ đến siêu thực:
-
-```text
-user://shader_packs/
-├── active_pack.cfg                              (Lưu tên gói đang kích hoạt, mặc định: "default")
-├── ultra_lite_potato/                           (Hỗ trợ đọc trực tiếp thư mục chưa nén)
-│   ├── pack.json                                (Tên gói, tác giả, phiên bản, mức yêu cầu phần cứng)
-│   ├── shaders/                                 (Chỉ nhận các tệp .gdshader nằm trong Whitelist)
-│   └── textures/                                (Chỉ nhận ảnh phụ trợ .png, .jpg, .webp)
-└── anime_cinematic.zip                          (Hỗ trợ đọc trực tiếp tệp .zip qua ZIPReader)
-```
-
-### 5.2. Quy Tắc Kiểm Duyệt An Toàn (`Whitelist & Security Guard`)
-1. **Danh Sách Shader Được Phép Ghi Đè (7 Slots):**
-   * `character_toon.gdshader` (Nhân vật, quái vật, trang bị)
-   * `environment_terrain.gdshader` (Địa hình, đá, kiến trúc)
-   * `vegetation_wind.gdshader` (Cây cối, thảm cỏ)
-   * `stylized_water.gdshader` (Mặt nước, sông hồ)
-   * `sky_atmosphere.gdshader` (Bầu trời, mây, ánh sáng môi trường)
-   * `vfx_particles.gdshader` (Hiệu ứng kỹ năng, hạt ánh sáng)
-   * `post_process.gdshader` (Màu sắc tổng thể, Bloom nhẹ, Tone Mapping)
-2. **Nghiêm Cấm Tuyệt Đối:** Từ chối ngay lập tức mọi gói chứa tệp mã thực thi hoặc kịch bản (`.gd`, `.cs`, `.pck`, `.so`, `.dll`, `.exe`, `.sh`) hoặc thiếu `pack.json`.
-
-### 5.3. Thiết Kế Trải Nghiệm Bảng Quản Lý (`ShaderPackModal` Trong `SettingsView`)
-* **Chống Bấm Nhầm (2 Bước: Chọn Xem -> Bấm Kích Hoạt):**
-  * Chạm vào một gói trong danh sách chỉ hiển thị thông tin tóm tắt ở khung bên phải, **không tự động nạp**. Người chơi phải bấm nút **`Kích Hoạt (Apply)`** thì hệ thống mới tiến hành biên dịch và áp dụng.
-* **Đánh Dấu Trạng Thái Gọn Nhẹ:**
-  * **Hợp lệ:** Hiển thị bình thường, sáng nút `Kích Hoạt`.
-  * **Lỗi cấu trúc / Chứa tệp cấm / Sai biên dịch:** **Tô đỏ tên gói + gắn biểu tượng `!`** trong danh sách, vô hiệu hóa nút `Kích Hoạt`. Khi người chơi chạm hoặc trỏ vào gói đó, chỉ hiển thị thông báo ngắn gọn (*"Gói không hợp lệ hoặc lỗi biên dịch Shader"*), tự động giữ nguyên/khôi phục gói mặc định của game để đảm bảo không bao giờ crash.
+* **Vị trí code:** `res://source/engine/rendering/shader_pack_subsystem.gd` & `res://source/gameplay/ui/shader_pack_modal.tscn/.gd`.
+* **Thư mục `user://shader_packs/`:** Hỗ trợ song song thư mục giải nén và tệp `.zip` (đọc trực tiếp qua `ZIPReader`).
+* **Whitelist 7 Slots được phép ghi đè:** `character_toon.gdshader`, `environment_terrain.gdshader`, `vegetation_wind.gdshader`, `stylized_water.gdshader`, `sky_atmosphere.gdshader`, `vfx_particles.gdshader`, `post_process.gdshader`.
+* **Bảo mật:** Từ chối ngay lập tức gói thiếu `pack.json` hoặc chứa `.gd`, `.cs`, `.pck`, `.so`, `.dll`, `.exe`, `.sh`.
+* **Trải nghiệm (`ShaderPackModal`):** Chạm để xem thông tin -> Phải bấm **`Kích Hoạt (Apply)`** mới biên dịch. Gói lỗi tô đỏ + biểu tượng `!`, tự giữ nguyên gói mặc định.
 
 
 ================================================================================
 # TDD-04: FAIL-SAFE LIVEOPS CDN & 2-TIER DATA LOCALIZATION PIPELINE
-**DOCUMENT ID:** `TDD-04` | **MODULE PATHS:** `res://source/engine/live_ops/`, `source/gameplay/data/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`
+**DOCUMENT ID:** `TDD-04` | **MODULE PATHS:** `res://source/engine/live_ops/`, `source/gameplay/catalog/` | **DEPENDENCIES:** `STD-00`, `TDD-01`, `TDD-02`
 
-> **CHỈ THỊ KỸ THUẬT CHO AI:** Hạ tầng cập nhật nóng (Hot-Update) và cổng thông tin Web tĩnh vận hành trên **Cloudflare Pages + GitHub Pages** với chi phí bằng 0, tuân thủ 3 nguyên tắc tuyệt đối: **Fail-Safe (không bao giờ treo hay chặn game khi mất mạng, tắt tính năng hoặc thiếu file `.pck`)**, **Zero-Coupling (thay đổi tên miền Web hoặc Storage chỉ cần sửa 1 file JSON)**, và **Rolling Single File (luôn giữ duy nhất 1 file `.pck` trên máy người chơi)**.
+> **CHỈ THỊ KỸ THUẬT CHO AI:** Hạ tầng cập nhật nóng (Hot-Update) vận hành trên **Cloudflare Pages + GitHub Pages** tuân thủ 3 nguyên tắc: **Fail-Safe (không treo khi mất mạng/tắt cờ/thiếu file)**, **Zero-Coupling (chỉ sửa 1 file JSON)**, và **Rolling Single File (duy nhất 1 file `.pck` tích lũy)**.
 
 ---
 
 ## 1. HẠ TẦNG WEB TĨNH & HOT-UPDATE (`res://source/engine/live_ops/`)
 
-### 1.1. Tách Biệt Cấu Hình Tuyệt Đối (`res://content/schemas/live_ops_config.json`)
-Toàn bộ công tắc điều khiển và đường dẫn mạng của trò chơi được cô lập hoàn toàn vào một tệp JSON duy nhất. Khi nhà phát triển muốn tắt tính năng cập nhật nóng, đổi tên miền Cloudflare Pages, chuyển sang GitHub Pages, hoặc đổi kho lưu trữ file `.pck` (Cloudflare R2, AWS S3, GitHub Releases...), **chỉ cần chỉnh sửa tệp JSON này**, không đụng chạm bất kỳ dòng code nào:
-
+### 1.1. Tệp Cấu Hình Cô Lập (`res://data/schemas/live_ops.json`)
 ```json
 {
   "hot_update_enabled": true,
   "request_timeout_sec": 4.0,
-  "primary_manifest_url": "https://pages.dev",
-  "fallback_manifest_url": "https://github.io",
+  "client_version": 1,
+  "primary_manifest_url": "https://pages.dev/version.json",
+  "fallback_manifest_url": "https://github.io/version.json",
   "portal_home_url": "https://pages.dev",
-  "portal_wiki_url": "https://pages.dev",
-  "portal_guide_url": "https://pages.dev"
+  "portal_wiki_url": "https://pages.dev/wiki",
+  "portal_guide_url": "https://pages.dev/guide"
 }
 ```
 
@@ -1397,8 +2016,9 @@ Toàn bộ công tắc điều khiển và đường dẫn mạng của trò ch�
 ```json
 {
   "has_active_patch": true,
+  "min_client_version": 1,
   "patch_version": 1,
-  "patch_url": "https://pages.dev",
+  "patch_url": "https://pages.dev/patches/patch_v1.pck",
   "patch_sha256": "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
   "patch_size_bytes": 3845120
 }
@@ -1406,12 +2026,13 @@ Toàn bộ công tắc điều khiển và đường dẫn mạng của trò ch�
 
 ### 1.3. Quy Trình `LiveOpsSubsystem` (`res://source/engine/live_ops/live_ops_subsystem.gd`)
 ```gdscript
+# res://source/engine/live_ops/live_ops_subsystem.gd
 class_name LiveOpsSubsystem
-extends EngineSubsystem
+extends SubsystemContract
 
 signal status_changed(status_text: String)
 
-const CONFIG_PATH: String = "res://content/schemas/live_ops_config.json"
+const CONFIG_PATH: String = "res://data/schemas/live_ops.json"
 const PATCH_DIR: String = "user://patches/"
 const ACTIVE_PCK_PATH: String = "user://patches/active_patch.pck"
 const TEMP_PCK_PATH: String = "user://patches/download.tmp"
@@ -1437,8 +2058,12 @@ func execute_boot_patch_check() -> bool:
 	if manifest.is_empty() and not fallback_url.is_empty():
 		manifest = await _fetch_json(fallback_url, timeout)
 
-	# Fail-Safe: Offline, lỗi server hoặc chưa có manifest -> Vào game bình thường
 	if manifest.is_empty():
+		return false
+
+	var min_client: int = int(manifest.get("min_client_version", 1))
+	var current_client: int = int(_config.get("client_version", 1))
+	if current_client < min_client:
 		return false
 
 	var has_patch: bool = bool(manifest.get("has_active_patch", false))
@@ -1462,7 +2087,6 @@ func execute_boot_patch_check() -> bool:
 		_remove_if_exists(TEMP_PCK_PATH)
 		return false
 
-	# Rolling Single File: Xóa sạch bản cũ, thay thế nguyên tử bằng duy nhất 1 file mới
 	_remove_if_exists(ACTIVE_PCK_PATH)
 	DirAccess.rename_absolute(TEMP_PCK_PATH, ACTIVE_PCK_PATH)
 	_save_local_manifest(remote_ver, expected_sha256)
@@ -1507,9 +2131,14 @@ func _fetch_json(url: String, timeout: float) -> Dictionary:
 		return {}
 	var res: Array = await http.request_completed
 	http.queue_free()
-	if int(res) != 200 or (res as PackedByteArray).is_empty():
+	if res.size() < 4:
 		return {}
-	var parsed: Variant = JSON.parse_string((res as PackedByteArray).get_string_from_utf8())
+	var req_result: int = int(res[0])
+	var status_code: int = int(res[1])
+	var body: PackedByteArray = res[3] as PackedByteArray
+	if req_result != HTTPRequest.RESULT_SUCCESS or status_code != 200 or body.is_empty():
+		return {}
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
 	return parsed if parsed is Dictionary else {}
 
 func _download_to_disk(url: String, dest: String, timeout: float) -> bool:
@@ -1522,7 +2151,11 @@ func _download_to_disk(url: String, dest: String, timeout: float) -> bool:
 		return false
 	var res: Array = await http.request_completed
 	http.queue_free()
-	return int(res) == 200 and FileAccess.file_exists(dest)
+	if res.size() < 2:
+		return false
+	var req_result: int = int(res[0])
+	var status_code: int = int(res[1])
+	return req_result == HTTPRequest.RESULT_SUCCESS and status_code == 200 and FileAccess.file_exists(dest)
 
 func _compute_sha256(path: String) -> String:
 	var file: FileAccess = FileAccess.open(path, FileAccess.READ)
@@ -1560,14 +2193,50 @@ func _remove_if_exists(path: String) -> void:
 
 ---
 
-## 2. QUY TRÌNH DỮ LIỆU EXCEL -> JSON & ĐA NGÔN NGỮ 2 TẦNG
+## 2. QUY TRÌNH DỮ LIỆU EXCEL -> JSON, KIỂM ĐỊNH & ĐA NGÔN NGỮ 2 TẦNG
 
-1. **Dữ liệu số học (`Excel .xlsx` -> `JSON` trong `res://content/schemas/`):**
-   * Game Designer nhập liệu trên Excel/Google Sheets và xuất ra các tệp JSON chuẩn hóa (`items.json`, `skills.json`, `species.json`, `actors.json`, `mounts.json`, `companions.json`, `status_effects.json`).
-   * `CatalogSubsystem` nạp toàn bộ JSON vào RAM 1 lần lúc Boot với khóa `StringName` (`O(1)` lookup).
-2. **Đa ngôn ngữ 2 tầng (`res://content/locales/<lang>/`):**
-   * **Tầng 1 — Chuỗi ngắn (`.po` GNU Gettext):** Đặt tại `strings/ui_hud.po` và `strings/catalog.po`. Viết thuần văn bản trên GitHub Web hoặc Notepad. Lúc Boot chỉ nạp duy nhất ngôn ngữ hiện tại vào `TranslationServer` C++.
-   * **Tầng 2 — Văn bản dài (`.bbcode`):** Đặt tại `lore/items/*.bbcode` và `lore/quests/*.bbcode`. **Không nạp lúc Boot**, chỉ đọc file vài KB lên `RichTextLabel` khi người chơi bấm xem truyền thuyết vật phẩm/nhiệm vụ và giải phóng ngay khi đóng bảng.
+1. **Dữ liệu số học (`res://data/schemas/*.json`):**
+   * `CatalogSubsystem` (`res://source/gameplay/catalog/catalog_subsystem.gd`) nạp `items.json`, `skills.json`, `species.json`, `actors.json`, `mounts.json`, `companions.json`, `status_effects.json` vào RAM 1 lần lúc Boot với khóa `StringName` (`O(1)` lookup).
+   * `CatalogValidator` (`res://source/gameplay/catalog/catalog_validator.gd`) tự động kiểm tra khóa ngoại và vòng lặp combo lúc Boot (trong bản Debug/CI).
+2. **Đa ngôn ngữ 2 tầng (`res://data/locales/<lang>/`):**
+   * **Tầng 1 — Chuỗi ngắn (`.po` GNU Gettext):** `strings/ui_hud.po` và `strings/catalog.po` nạp duy nhất ngôn ngữ hiện tại vào **`TranslationServer` C++**.
+   * **Tầng 2 — Văn bản dài (`.bbcode`):** `lore/items/*.bbcode` và `lore/quests/*.bbcode` chỉ đọc theo yêu cầu vào `LoreModal` (`RichTextLabel`) và giải phóng ngay khi đóng.
+
+### `res://source/gameplay/catalog/catalog_validator.gd`
+```gdscript
+# res://source/gameplay/catalog/catalog_validator.gd
+class_name CatalogValidator
+extends RefCounted
+
+static func validate_all() -> bool:
+	var catalog: CatalogSubsystem = GameEngine.get_subsystem(CatalogSubsystem) as CatalogSubsystem
+	if catalog == null:
+		return false
+	var ok: bool = true
+	var skills: Dictionary = catalog.get_table(&"skills")
+	var statuses: Dictionary = catalog.get_table(&"status_effects")
+
+	for skill_id: StringName in skills.keys():
+		var data: Dictionary = skills[skill_id]
+		var status_id: StringName = StringName(str(data.get("apply_status_id", "")))
+		if not status_id.is_empty() and not statuses.has(status_id):
+			push_error("CatalogValidator: Skill '%s' references missing status '%s'" % [skill_id, status_id])
+			ok = false
+		if _has_combo_cycle(skill_id, skills):
+			push_error("CatalogValidator: Circular next_combo_id detected at '%s'" % skill_id)
+			ok = false
+	return ok
+
+static func _has_combo_cycle(start_id: StringName, skills: Dictionary) -> bool:
+	var visited: Dictionary[StringName, bool] = {}
+	var curr: StringName = start_id
+	while not curr.is_empty() and skills.has(curr):
+		if visited.has(curr):
+			return true
+		visited[curr] = true
+		curr = StringName(str(skills[curr].get("next_combo_id", "")))
+	return false
+```
 
 
 ================================================================================
