@@ -2365,250 +2365,404 @@ func compute_flight_velocity(delta: float, move_input: Vector2, camera_yaw: floa
 
 
 ================================================================================
-# GDD-02: DATA-DRIVEN COMBAT, SPECIES TAXONOMY & ENEMY AI
-**DOCUMENT ID:** `GDD-02` | **MODULE PATHS:** `res://source/gameplay/combat/`, `source/gameplay/actors/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`, `TDD-03`, `GDD-01`
+# GDD-01: GROUND LOCOMOTION, MOBILITY SKILLS, MODULAR GYRO FLIGHT & REGION STREAMING
+**DOCUMENT ID:** `GDD-01` | **MODULE PATHS:** `res://source/gameplay/movement/`, `source/gameplay/world/` | **DEPENDENCIES:** `STD-00`, `TDD-01`, `TDD-02`, `TDD-03`
 
-> **CHỈ THỊ THIẾT KẾ CHO AI:** Toàn bộ hệ thống chiến đấu và quái vật phải tuân thủ kiến trúc **Data-Driven & Component-Based**. Nghiêm cấm viết cứng (hardcode) số hit combo, logic đỡ đòn hay hành vi bay của quái trong mã nguồn. Mọi sinh vật bắt buộc phân loại theo **Loài (`SpeciesType`) & Miền Vận Động (`LocomotionDomain`)** để ngăn chặn tuyệt đối việc quái vật hệ đất tự ý bay lên trời.
+> **CHỈ THỊ THIẾT KẾ CHO AI:** Hệ thống bay (`FlightAbility`) **KHÔNG ĐƯỢC GẮN CHẾT** vào nhân vật chính hay bất kỳ thực thể cố định nào; nó là thành phần độc lập gắn rời cho Phi kiếm, Phi thuyền, Pháp khí, Linh sủng hoặc sinh vật hệ Phi hành (`AERIAL`). Di chuyển mặt đất (`GroundLocomotion`) **KHÔNG** có khung hình bất tử miễn phí; né đòn dựa trên kỹ năng chủ động (`Mobility Skills`) hoặc phản xạ điều khiển thực chiến. Chuyển vùng qua `WorldState` bắt buộc dùng `ResourceLoader.load_threaded_request()`.
 
 ---
 
-## 1. HỆ THỐNG CHIẾN ĐẤU HƯỚNG DỮ LIỆU (`DATA-DRIVEN COMBAT`)
+## 1. HỆ THỐNG DI CHUYỂN MẶT ĐẤT & KỸ NĂNG LƯỚT/LĂN (`GroundLocomotion`)
 
-### 1.1. Đồ Thị Chuỗi Combo Không Code Chết (`Combo Graph` trong `skills.json`)
-* Tuyệt đối không dùng câu lệnh `if combo_index == 1 ... elif combo_index == 2` trong code.
-* Mỗi đòn đánh là một Node dữ liệu độc lập trong `skills.json` liên kết qua khóa `next_combo_id` và `counter_skill_id`:
-  ```json
-  {
-    "atk_01": {
-      "next_combo_id": "atk_02",
-      "startup_sec": 0.12,
-      "active_sec": 0.10,
-      "recovery_sec": 0.24,
-      "damage_mult": 1.0,
-      "stamina_cost": 0.0,
-      "vfx_id": "vfx_slash_01",
-      "sfx_id": "sfx_swing_01",
-      "apply_status_id": ""
-    },
-    "atk_02": {
-      "next_combo_id": "",
-      "startup_sec": 0.15,
-      "active_sec": 0.12,
-      "recovery_sec": 0.30,
-      "damage_mult": 1.35,
-      "stamina_cost": 0.0,
-      "vfx_id": "vfx_slash_02",
-      "sfx_id": "sfx_swing_02",
-      "apply_status_id": "status_armor_break"
-    }
+1. **Di Chuyển Thông Thường (`res://source/gameplay/movement/ground_locomotion.gd`):**
+   * Xử lý chạy bộ (`Walk / Run`), chạy nhanh (`Sprint`), nhảy (`Jump`), trọng lực và xoay hướng mượt bằng nội suy góc (`lerp_angle()`).
+   * **Không có khung hình bất tử (No Free I-Frames):** Người chơi né đòn bằng quan sát cảnh báo (`AI_TELEGRAPH`), hủy pha thu chiêu (`Recovery Cancel`) và di chuyển ra ngoài tầm Hitbox.
+2. **Kỹ Năng Di Chuyển Chủ Động (`Mobility Skills` trong `res://data/schemas/skills.json`):**
+   * Các động tác **Lướt nhanh (`Dash`)**, **Lăn lộn (`Roll`)**, **Nhảy lùi (`Backstep`)**, hoặc **Dịch chuyển (`Blink`)** là kỹ năng cấu hình qua JSON (`stamina_cost`, `cooldown_sec`, `invulnerability_sec`).
+   * Chỉ cấp khung hình bất tử nếu dữ liệu kỹ năng có khai báo `invulnerability_sec > 0.0`.
+
+---
+
+## 2. HỆ THỐNG BAY ĐỘC LẬP (`FlightAbility` — Sensor Fusion Chống Trôi Gyro)
+
+### 2.1. Kiến Trúc Thành Phần Cắm-Và-Chạy (`res://source/gameplay/movement/flight_ability.gd`)
+Gắn được cho bất kỳ thực thể nào hỗ trợ bay trong `res://data/schemas/mounts.json` hoặc `species.json`:
+* **Phi kiếm (`SWORD_MOUNT`):** Tháo kiếm từ `BackSocket`, phóng to theo `mount_scale`, gắn vào `FootMountSocket`.
+* **Pháp khí (`ARTIFACT_MOUNT`):** Triệu hồi đài sen, hồ lô, quạt thần từ `CompanionPool` đặt dưới chân.
+* **Thú cưng / Linh sủng (`BEAST_MOUNT`):** Phóng to mô hình có `can_fly: true` và gắn nhân vật vào `SaddleMountSocket`.
+* **Phi thuyền (`AIRSHIP_MOUNT`):** Triệu hồi thuyền bay và mở rộng góc nhìn `ActionCamera` (`fov = 75.0`).
+* **Sinh vật tự nhiên hệ Phi hành (`AERIAL` Species):** Dùng chung `FlightAbility` để điều khiển quỹ đạo bay của Chim ưng, Rồng, Yêu linh.
+
+### 2.2. Điều Khiển Bay 3D Bằng Cảm Biến Con Quay (Complementary Filter Chống Trôi)
+* Khi bấm **`TAKE_OFF`**, gọi `calibrate_neutral_pose()` ghi nhận tư thế cầm điện thoại hiện tại (`Input.get_gravity()`) làm góc chuẩn `_neutral_pitch_ref` (đứng, ngồi hay nằm đều bay thoải mái).
+* **Chống trôi góc (Zero Gyro Drift):** Kết hợp `Input.get_gyroscope()` (phản hồi tức thì) với 4% trọng lực chuẩn hóa `Input.get_gravity()` mỗi bước mô phỏng để trục Pitch không bị trôi sau vài chục giây bay.
+* **Fallback:** Nếu tắt `flight_gyro_enabled` trong `ConfigSubsystem` hoặc máy không có cảm biến, tự động chuyển sang điều khiển theo góc xoay `ActionCamera`.
+* **Hạ Cánh An Toàn & Altitude Culling:** Cạn năng lượng bay chuyển sang `Safe Glide`. Bay cao `> 25.0m` báo `SpatialCullingSubsystem` (`TDD-03`) ẩn cỏ/đá nhỏ dưới đất.
+
+---
+
+## 3. MÃ NGUỒN PRODUCTION: `FlightAbility` & `WorldState`
+
+### 3.1. `res://source/gameplay/movement/flight_ability.gd`
+```gdscript
+# res://source/gameplay/movement/flight_ability.gd
+class_name FlightAbility
+extends Node
+
+signal flight_state_changed(is_flying: bool)
+signal flight_energy_updated(current: float, max_val: float)
+
+@export var base_flight_speed: float = 18.0
+@export var boost_speed_multiplier: float = 1.85
+@export var turn_responsiveness: float = 4.5
+@export var max_flight_energy: float = 100.0
+@export var energy_drain_per_sec: float = 3.0
+@export var boost_drain_per_sec: float = 14.0
+@export var energy_regen_per_sec: float = 18.0
+
+var is_flying: bool = false
+var is_boosting: bool = false
+var current_energy: float = 100.0
+var _neutral_pitch_ref: float = 0.0
+var _current_pitch_rad: float = 0.0
+var _current_yaw_rad: float = 0.0
+
+func calibrate_neutral_pose() -> void:
+	var grav: Vector3 = Input.get_gravity()
+	if grav.length_squared() > 0.01:
+		var norm_g: Vector3 = grav.normalized()
+		_neutral_pitch_ref = clampf(asin(clampf(-norm_g.z, -1.0, 1.0)), -1.1, 1.1)
+
+func toggle_flight(initial_yaw: float) -> bool:
+	if not is_flying and current_energy < 15.0:
+		return false
+	is_flying = not is_flying
+	is_boosting = false
+	if is_flying:
+		_current_yaw_rad = initial_yaw
+		_current_pitch_rad = 0.15
+		calibrate_neutral_pose()
+	flight_state_changed.emit(is_flying)
+	return is_flying
+
+func compute_flight_velocity(delta: float, move_input: Vector2, camera_yaw: float) -> Vector3:
+	if not is_flying:
+		current_energy = minf(max_flight_energy, current_energy + energy_regen_per_sec * delta)
+		flight_energy_updated.emit(current_energy, max_flight_energy)
+		return Vector3.ZERO
+
+	var drain: float = boost_drain_per_sec if is_boosting else energy_drain_per_sec
+	current_energy = maxf(0.0, current_energy - drain * delta)
+	flight_energy_updated.emit(current_energy, max_flight_energy)
+
+	if current_energy <= 0.0:
+		is_boosting = false
+		var glide_forward: Vector3 = Vector3(-sin(_current_yaw_rad), -0.35, -cos(_current_yaw_rad)).normalized()
+		return glide_forward * (base_flight_speed * 0.65)
+
+	var cfg: ConfigSubsystem = GameEngine.get_subsystem(ConfigSubsystem) as ConfigSubsystem
+	var use_gyro: bool = cfg.flight_gyro_enabled if cfg != null else true
+	var gyro_sens: float = cfg.flight_gyro_sensitivity if cfg != null else 1.0
+
+	if use_gyro:
+		var raw_gyro: Vector3 = Input.get_gyroscope()
+		var gyro_pitch: float = clampf(_current_pitch_rad + raw_gyro.x * gyro_sens * delta, -1.15, 1.15)
+		var grav: Vector3 = Input.get_gravity()
+		if grav.length_squared() > 0.01:
+			var norm_g: Vector3 = grav.normalized()
+			var grav_pitch: float = clampf(asin(clampf(-norm_g.z, -1.0, 1.0)) - _neutral_pitch_ref, -1.15, 1.15)
+			_current_pitch_rad = lerpf(gyro_pitch, grav_pitch, 0.04)
+		else:
+			_current_pitch_rad = gyro_pitch
+		_current_yaw_rad += raw_gyro.y * gyro_sens * delta
+	else:
+		_current_yaw_rad = lerp_angle(_current_yaw_rad, camera_yaw, turn_responsiveness * delta)
+
+	var forward_dir: Vector3 = Vector3(
+		-sin(_current_yaw_rad) * cos(_current_pitch_rad),
+		sin(_current_pitch_rad),
+		-cos(_current_yaw_rad) * cos(_current_pitch_rad)
+	).normalized()
+
+	var right_dir: Vector3 = Vector3(cos(_current_yaw_rad), 0.0, -sin(_current_yaw_rad))
+	var wish_dir: Vector3 = (forward_dir * maxf(0.25, -move_input.y) + right_dir * move_input.x).normalized()
+	var final_speed: float = base_flight_speed * (boost_speed_multiplier if is_boosting else 1.0)
+	return wish_dir * final_speed
+```
+
+### 3.2. `res://source/gameplay/world/world_state.gd` (Region Streaming Bất Đồng Bộ Zero-Leak)
+```gdscript
+# res://source/gameplay/world/world_state.gd
+class_name WorldState
+extends SubsystemContract
+
+var _active_region_id: StringName = &""
+var _active_region_node: Node3D = null
+
+func load_region_async(region_id: StringName, scene_path: String) -> void:
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.region_transition_started.emit(region_id)
+
+	_unload_current_region()
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	var err: Error = ResourceLoader.load_threaded_request(scene_path, "PackedScene")
+	if err != OK:
+		return
+
+	while ResourceLoader.load_threaded_get_status(scene_path) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		await get_tree().process_frame
+
+	if ResourceLoader.load_threaded_get_status(scene_path) != ResourceLoader.THREAD_LOAD_LOADED:
+		return
+
+	var packed: PackedScene = ResourceLoader.load_threaded_get(scene_path) as PackedScene
+	if packed != null:
+		_active_region_node = packed.instantiate() as Node3D
+		_active_region_id = region_id
+		add_child(_active_region_node)
+
+	if sig != null:
+		sig.region_transition_finished.emit(region_id)
+
+func _unload_current_region() -> void:
+	var vfx_pool: VfxPool = GameEngine.get_subsystem(VfxPool) as VfxPool
+	if vfx_pool != null:
+		vfx_pool.release_all_vfx()
+	var culling: SpatialCullingSubsystem = GameEngine.get_subsystem(SpatialCullingSubsystem) as SpatialCullingSubsystem
+	if culling != null:
+		culling.clear_region_buckets()
+	if is_instance_valid(_active_region_node):
+		_active_region_node.queue_free()
+		_active_region_node = null
+	_active_region_id = &""
+```
+
+
+================================================================================
+# GDD-02: DATA-DRIVEN COMBAT, PHYSICS SERVER HITBOX, SPECIES & ENEMY AI
+**DOCUMENT ID:** `GDD-02` | **MODULE PATHS:** `res://source/gameplay/combat/`, `source/gameplay/actors/` | **DEPENDENCIES:** `STD-00`, `TDD-01`, `TDD-02`, `TDD-03`, `GDD-01`
+
+> **CHỈ THỊ THIẾT KẾ CHO AI:** Toàn bộ chiến đấu và quái vật tuân thủ **Data-Driven & C++ PhysicsServer3D First**. Nghiêm cấm viết cứng chuỗi combo hoặc spawn node `Area3D` tạm thời để kiểm tra đánh trúng. Mọi sinh vật bắt buộc khai báo `SpeciesType` & `LocomotionDomain` trong `res://data/schemas/species.json`.
+
+---
+
+## 1. HỆ THỐNG CHIẾN ĐẤU HƯỚNG DỮ LIỆU (`CombatLoop` + `CombatFormulas`)
+
+### 1.1. Đồ Thị Chuỗi Combo Không Code Chết (`res://data/schemas/skills.json`)
+```json
+{
+  "atk_01": {
+    "next_combo_id": "atk_02",
+    "startup_sec": 0.12,
+    "active_sec": 0.10,
+    "recovery_sec": 0.24,
+    "damage_mult": 1.0,
+    "stamina_cost": 0.0,
+    "vfx_id": "vfx_slash_01",
+    "sfx_id": "sfx_swing_01",
+    "apply_status_id": ""
+  },
+  "atk_02": {
+    "next_combo_id": "",
+    "startup_sec": 0.15,
+    "active_sec": 0.12,
+    "recovery_sec": 0.30,
+    "damage_mult": 1.35,
+    "stamina_cost": 0.0,
+    "vfx_id": "vfx_slash_02",
+    "sfx_id": "sfx_swing_02",
+    "apply_status_id": "status_armor_break"
   }
-  ```
-* **Tính tái sử dụng:** Đổi sang game mới cần 3, 5 hay 8 hit combo chỉ việc thêm dòng vào `skills.json` mà không cần sửa mã nguồn chiến đấu.
+}
+```
 
-### 1.2. Đỡ Đòn, Phản Đòn Chuẩn Thời Điểm (`Block & Perfect Parry`) & Bộ Đệm Lệnh (`Input Buffer`)
-1. **Input Buffering (`0.15s`):** Ghi nhận thao tác bấm nút trong `150ms` cuối của đòn đánh hiện tại để tự động thi triển ngay khung hình đầu tiên nhân vật thoát khỏi pha thu chiêu.
-2. **Đỡ Đòn Thường (`STATE_GUARD`):** Giữ nút phòng thủ để giảm `70%` sát thương nhận vào và trừ Thể lực (`Stamina`) tỷ lệ thuận với lực đánh của địch. Cạn Thể lực sẽ bị phá thế (`STATE_STAGGER`).
+### 1.2. Đỡ Đòn, Phản Đòn (`Block & Perfect Parry`) & Bộ Đệm Lệnh (`Input Buffer`)
+1. **Input Buffering (`0.15s`):** Ghi nhận thao tác bấm nút trong `150ms` cuối của đòn đánh để tự động thi triển ngay khi hết pha thu chiêu.
+2. **Đỡ Đòn Thường (`STATE_GUARD`):** Giữ nút phòng thủ giảm `70%` sát thương, trừ Thể lực tỷ lệ thuận lực đánh; cạn Thể lực bị `STATE_STAGGER`.
 3. **Phản Đòn Chuẩn Thời Điểm (`Perfect Parry — 0.15s`):**
-   * Bấm nút Phòng thủ trong vòng `0.15s` trước khi `Hitbox` của địch chạm vào `Hurtbox`.
-   * Vô hiệu hóa **`100%` sát thương**, không mất Thể lực, kích hoạt **Hit-Stop (`0.05s`)**, phát tia lửa vàng từ `VFXPool`, làm kẻ địch bị choáng (`STATE_STAGGER`) và mở khóa đòn phản công (`counter_skill_id`) trong `1.5s`.
+   * Bấm phòng thủ trong `0.15s` trước va chạm -> Vô hiệu hóa **`100%`** sát thương, không mất Thể lực, kích hoạt **Hit-Stop (`0.05s`)**, phát tia lửa từ `VfxPool`, gây choáng `STATE_STAGGER` và mở khóa `counter_skill_id` trong `1.5s`.
 
-### 1.3. Hiển Thị Trạng Thái Bất Lợi Kép (`Status Effects` — Toàn Thân + Biểu Tượng)
-Mọi hiệu ứng bất lợi (`BURN`, `FREEZE`, `STUN`, `POISON`, `ARMOR_BREAK`) vận hành qua đối tượng tái sử dụng `StatusEffectInstance` và hiển thị trực quan bằng **2 lớp**:
-* **Lớp 1 — Hiệu ứng Toàn thân (`Shader & Socket VFX`):**
-  * `STUN` (Choáng): Gắn hiệu ứng vòng sao/vòng sáng xoay tròn từ `VFXPool` vào `HeadTopSocket` trên đỉnh đầu + nhân vật/Boss gục người xuống.
-  * `FREEZE` (Đóng băng): Bật `set_instance_shader_parameter(&"freeze_amount", 1.0)` phủ băng tinh thể toàn thân và khóa tạm thời `AnimationTree`.
-  * `BURN` / `POISON` (Thiêu đốt / Trúng độc): Gắn hạt lửa/khói độc từ `VFXPool` vào `ChestSocket` giữa thân.
-* **Lớp 2 — Biểu tượng Icon 2D:** Chỉ hiển thị hàng icon đếm ngược dưới thanh máu Boss/Mục tiêu đang khóa ở mép trên màn hình; không treo nhiều icon lên đầu quái thường để giữ màn hình sạch sẽ.
+### 1.3. Truy Vấn Hitbox Chuẩn C++ `PhysicsServer3D` (`res://source/gameplay/combat/combat_loop.gd`)
+```gdscript
+# res://source/gameplay/combat/combat_loop.gd
+class_name CombatLoop
+extends SubsystemContract
+
+const HITBOX_MASK_ENEMY: int = 1 << 4 # Layer 5: EnemyHurtbox
+const MAX_HIT_RESULTS: int = 16
+
+var _sphere_shape: SphereShape3D = SphereShape3D.new()
+var _query: PhysicsShapeQueryParameters3D = PhysicsShapeQueryParameters3D.new()
+
+func on_subsystem_init() -> void:
+	_sphere_shape.radius = 2.2
+	_query.shape = _sphere_shape
+	_query.collide_with_areas = true
+	_query.collide_with_bodies = false
+	_query.collision_mask = HITBOX_MASK_ENEMY
+
+func query_melee_targets(world_space_rid: RID, origin: Vector3, radius: float, exclude_rids: Array[RID]) -> Array[Dictionary]:
+	_sphere_shape.radius = radius
+	_query.transform = Transform3D(Basis.IDENTITY, origin)
+	_query.exclude = exclude_rids
+	var direct_state: PhysicsDirectSpaceState3D = PhysicsServer3D.space_get_direct_state(world_space_rid)
+	if direct_state == null:
+		return []
+	return direct_state.intersect_shape(_query, MAX_HIT_RESULTS)
+```
 
 ---
 
-## 2. PHÂN LOẠI SINH VẬT & QUÁI VẬT THEO LOÀI (`SPECIES TAXONOMY`)
+## 2. TRẠNG THÁI BẤT LỢI (`StatusEffect`) & PHÂN LOẠI LOÀI (`SpeciesType`)
 
-Để ngăn chặn tuyệt đối việc AI lập trình sai khiến quái vật hệ đất tự ý bay lên trời, mọi sinh vật trong `species.json` bắt buộc khai báo `locomotion_domain` và danh sách `capabilities`:
+### 2.1. Hiển Thị Trạng Thái Bất Lợi Kép (`res://source/gameplay/combat/status_effect.gd`)
+* **Lớp 1 — Toàn thân (`Shader & Socket VFX`):**
+  * `STUN`: Vòng sao từ `VfxPool` gắn `HeadTopSocket` + gục người.
+  * `FREEZE`: `set_instance_shader_parameter(&"freeze_amount", 1.0)` + khóa `AnimationTree`.
+  * `BURN` / `POISON`: Hạt lửa/khói độc từ `VfxPool` gắn `ChestSocket`.
+* **Lớp 2 — Icon 2D:** Chỉ hiện dưới thanh máu Boss/Mục tiêu đang khóa ở mép trên màn hình.
 
+### 2.2. Phân Loại Sinh Vật Theo Loài (`res://data/schemas/species.json`)
 | Mã Loài (`SpeciesType`) | Miền Vận Động (`LocomotionDomain`) | Quy Tắc Vật Lý & Năng Lực Bắt Buộc |
 | :--- | :--- | :--- |
-| **`BEAST` / `HUMANOID` / `CONSTRUCT`** *(Thú, Nhân hình, Golem)* | `TERRESTRIAL` *(Mặt đất)* | Bắt buộc chịu trọng lực mặt đất (`is_on_floor()`), cấm gắn `FlightCapabilityComponent`, dừng lại trước vách vực sâu. |
-| **`AVIAN` / `DRAGON` / `SKY_SPIRIT`** *(Chim ưng, Rồng, Yêu linh cánh)* | `AERIAL` *(Phi hành)* | Được phép gắn `FlightCapabilityComponent`, tuần tra ở độ cao `preferred_altitude`, chỉ hạ cánh khi bị dính trạng thái `STUN` hoặc `FREEZE`. |
-| **`AQUATIC` / `AMPHIBIAN`** *(Thủy tộc, Lưỡng cư)* | `AMPHIBIOUS` *(Lưỡng cư)* | Di chuyển bình thường cả trên cạn lẫn dưới vùng mặt nước (`stylized_water`) mà không bị giảm tốc độ. |
-| **`WRAITH` / `ELEMENTAL`** *(Hồn ma, Tinh linh)* | `ETHEREAL` *(Phi vật thể)* | Lơ lửng cố định cách mặt đất `0.8m` (`hover_offset`), miễn nhiễm bẫy mặt đất nhưng bị giới hạn độ cao theo địa hình. |
+| **`BEAST` / `HUMANOID` / `CONSTRUCT`** | `TERRESTRIAL` *(Mặt đất)* | Chịu trọng lực mặt đất (`is_on_floor()`), cấm gắn `FlightAbility`, dừng trước vực sâu. |
+| **`AVIAN` / `DRAGON` / `SKY_SPIRIT`** | `AERIAL` *(Phi hành)* | Gắn `FlightAbility`, tuần tra ở `preferred_altitude`, hạ cánh khi bị `STUN` hoặc `FREEZE`. |
+| **`AQUATIC` / `AMPHIBIAN`** | `AMPHIBIOUS` *(Lưỡng cư)* | Di chuyển bình thường cả trên cạn lẫn dưới vùng mặt nước `stylized_water`. |
+| **`WRAITH` / `ELEMENTAL`** | `ETHEREAL` *(Phi vật thể)* | Lơ lửng cố định `0.8m` (`hover_offset`), miễn nhiễm bẫy mặt đất. |
 
 ---
 
-## 3. TRÍ TUỆ NHÂN TẠO KẺ ĐỊCH (`ENEMY AI FSM`) & THOẠI NỔI (`COMBAT BARKS`)
+## 3. TRÍ TUỆ NHÂN TẠO (`EnemyAi`) & THOẠI NỔI (`SpeechBubble`)
 
-1. **Máy Trạng Thái Quái Vật (`EnemyBrain`):**
-   * `AI_PATROL`: Tuần tra quanh điểm neo (`spawn_anchor`) trong bán kính `8.0m`.
-   * `AI_PURSUIT`: Phát hiện Player trong tầm nhìn (`14.0m`) -> Tiếp cận đến tầm đánh. Nếu Player rời xa quá `24.0m` (`leash_radius`), ngừng đuổi, quay về vị trí cũ và hồi đầy HP.
-   * `AI_TELEGRAPH`: Bật cảnh báo nháy đỏ trên vũ khí trước `0.35s` khi tung đòn nguy hiểm để người chơi kịp quan sát và bấm Phản đòn (`Parry`) hoặc di chuyển né tránh.
-   * **Tối ưu CPU ngoài góc nhìn:** Khi `VisibleOnScreenNotifier3D` báo ra khỏi khung hình (sau lưng Camera), giảm tần suất cập nhật AI từ `60Hz` xuống **`5Hz`**.
-2. **Bong Bóng Thoại Nổi Giữa Trận (`World Speech Bubble 💬`):**
-   * Khi Boss chuyển giai đoạn (Phase 2), tung chiêu tối thượng hoặc bị phá giáp, lấy 1 `SpeechBubble` từ `FloatingUIPool` hiển thị ngay phía trên đầu Boss trong `2.5s` để người chơi nắm diễn biến mà không cần nhìn khung chat góc màn hình.
+1. **Máy Trạng Thái (`res://source/gameplay/actors/enemy_ai.gd`):**
+   * `AI_PATROL` (`8.0m` quanh neo) -> `AI_PURSUIT` (`14.0m`, leash `24.0m`) -> `AI_TELEGRAPH` (cảnh báo đỏ `0.35s`).
+   * Khi gặp vật cản phức tạp, dùng **`NavigationServer3D.map_get_path()`** tối đa `4Hz`, cấm tự viết A* bằng GDScript.
+   * Khi `VisibleOnScreenNotifier3D` báo ra ngoài màn hình -> hạ AI xuống **`5Hz`**, tắt `AnimationTree`.
+2. **Thoại Nổi (`SpeechBubble`):** Lấy từ `FloatingUiPool` hiện trên đầu Boss khi chuyển Phase/tung chiêu tối thượng (`2.5s`).
 
 
 ================================================================================
 # GDD-03: UNIFIED COMPANION SYSTEM, BLOODLINE EVOLUTION & GEAR
-**DOCUMENT ID:** `GDD-03` | **MODULE PATHS:** `res://source/gameplay/companions/`, `source/gameplay/progression/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`, `GDD-01`, `GDD-02`
+**DOCUMENT ID:** `GDD-03` | **MODULE PATHS:** `res://source/gameplay/companions/`, `source/gameplay/progression/` | **DEPENDENCIES:** `STD-00`, `TDD-01`, `TDD-02`, `GDD-01`, `GDD-02`
 
-> **CHỈ THỊ THIẾT KẾ CHO AI:** Hệ thống **Thú Cưng (`Pet`)**, **Linh Sủng (`Spirit Beast`)** và **Pháp Khí (`Sacred Artifact`)** phải sử dụng **chung một kiến trúc lõi phát triển (`BloodlineProgressionComponent`)** để đạt tính tái sử dụng tối đa. Tuyệt đối cấm sử dụng `NavigationAgent3D` (NavMesh) cho Thú cưng/Linh sủng đi theo nhân vật vì gây quá nhiệt CPU Mobile và kẹt địa hình; bắt buộc dùng thuật toán **Rubber-Banding FollowAnchor + Distance Warp**.
+> **CHỈ THỊ THIẾT KẾ CHO AI:** Hệ thống **Thú Cưng (`Pet`)**, **Linh Sủng (`Spirit Beast`)** và **Pháp Khí (`Sacred Artifact`)** dùng chung một lõi phát triển **`BloodlineTrait`**. Tuyệt đối cấm dùng `NavigationAgent3D` cho Thú cưng/Linh sủng đi theo nhân vật; bắt buộc dùng **Rubber-Banding `FollowAnchor` + `Distance Warp`**.
 
 ---
 
-## 1. HỆ THỐNG THÚ CƯNG & LINH SỦNG (`UNIFIED COMPANION SYSTEM`)
+## 1. HỆ THỐNG THÚ CƯNG & LINH SỦNG (`CompanionActor` + `CompanionPool`)
 
 ### 1.1. Phân Tầng Bậc Tiến Hóa (`CompanionTier`)
-Thú cưng và Linh sủng dùng chung một cấu trúc thực thể `CompanionActor` (tái sử dụng từ `CompanionPool`), chỉ phân tách năng lực dựa trên bậc tiến hóa hiện tại trong dữ liệu:
+Thú cưng và Linh sủng dùng chung cấu trúc `CompanionActor` (`res://source/gameplay/companions/companion_actor.gd`) tái sử dụng từ `CompanionPool`:
 
 1. **Bậc 1 — Thú Cưng (`TIER_PET` — Bạn Đồng Hành Phi Chiến Đấu):**
    * **Vai trò:** Đi theo bên cạnh nhân vật, **không có AI tấn công quái vật**.
-   * **Tính năng:**
-     * Cung cấp hào quang cộng chỉ số thụ động (`Passive Aura`: tăng tốc độ di chuyển, tăng tỷ lệ rơi đồ, tăng hồi phục Thể lực).
-     * Tự động bay/chạy đi hút các vật phẩm rơi (`LootDrop`) trong bán kính `10.0m` quanh Player.
+   * **Tính năng:** Hào quang cộng chỉ số thụ động (`Passive Aura`) + tự động hút vật phẩm rơi (`LootDrop`) trong bán kính `10.0m`.
 2. **Bậc 2 — Linh Sủng (`TIER_SPIRIT_BEAST` — Chiến Hữu Hỗ Trợ Chiến Đấu):**
-   * **Điều kiện mở khóa:** Đột phá Huyết Mạch bằng **Đan Dược Tiến Hóa / Tinh Huyết** khi đạt đủ cấp độ Huyết Mạch.
-   * **Tính năng mở khóa:**
-     * Thay đổi ngoại hình 3D sang hình thái trưởng thành/chiến đấu.
-     * Kích hoạt **`CompanionCombatFSM`**: Tự động tấn công mục tiêu Player đang đánh, tung kỹ năng nguyên tố chủ động và kích hoạt đòn hợp kích.
-     * Nếu có gắn cờ `"can_fly": true` trong `companions.json`, tự động gắn `FlightCapabilityComponent` để Player triệu hồi làm **Thú cưỡi bay 3D**.
+   * **Điều kiện mở khóa:** Đột phá qua `BloodlineTrait`.
+   * **Tính năng:** Đổi ngoại hình trưởng thành, kích hoạt AI hỗ trợ chiến đấu; nếu có `"can_fly": true` trong `res://data/schemas/companions.json` sẽ gắn `FlightAbility` để làm thú cưỡi bay 3D.
 
-### 1.2. Thuật Toán Di Chuyển Bám Theo Không Dùng NavMesh (`Rubber-Banding Steering`)
-* **Chống kẹt địa hình & tiết kiệm 100% CPU tìm đường:**
-  * Nhân vật chính có sẵn một điểm neo vô hình nằm lệch phía sau bên vai trái (`CompanionFollowAnchor`).
-  * `CompanionActor` tính vector hướng tới `CompanionFollowAnchor` và di chuyển bằng nội suy vận tốc mượt (`lerp`).
-  * **Tự động dịch chuyển bắt kịp (`Distance Warp`):** Nếu khoảng cách giữa Pet và Player vượt quá `12.0m` (do Player bay lên trời, lướt qua vực hoặc dịch chuyển), Pet lập tức phát hiệu ứng lóe sáng nhỏ từ `VFXPool` và dịch chuyển ngay về cạnh `CompanionFollowAnchor`.
-* **3 Chế Độ Hành Vi Chuyển Đổi Nhanh Trên HUD:**
-  * `MODE_COMBAT` *(Chủ động chiến đấu — chỉ khả dụng khi đã tiến hóa thành Linh Sủng)*.
-  * `MODE_SUPPORT` *(Hỗ trợ Buff & Tự động nhặt vật phẩm rơi)*.
-  * `MODE_STOWED` *(Thu hồi vào ấn ký — ẩn mô hình 3D để giảm tải GPU khi vào vùng đông người hoặc đánh Boss)*.
+### 1.2. Thuật Toán Di Chuyển Rubber-Banding Steering (Cấm NavMesh)
+* Bám theo điểm neo vô hình sau vai trái Player (`CompanionFollowAnchor`) bằng nội suy vận tốc mượt (`lerp()`).
+* **Distance Warp:** Khoảng cách vượt `12.0m` lập tức phát VFX nhỏ từ `VfxPool` và dịch chuyển ngay về cạnh `CompanionFollowAnchor`.
+* **3 Chế Độ Nhanh Trên HUD:** `MODE_COMBAT` / `MODE_SUPPORT` / `MODE_STOWED`.
 
 ---
 
-## 2. HỆ THỐNG HUYẾT MẠCH & PHÁP KHÍ (`BLOODLINE & ARTIFACT MATRIX`)
+## 2. HỆ THỐNG HUYẾT MẠCH & PHÁP KHÍ (`BloodlineTrait`)
 
-* **Kiến Trúc Dùng Chung (`BloodlineProgressionComponent`):**
-  * Dùng chung một bộ máy dữ liệu cho cả **Thú cưng/Linh sủng** lẫn **Pháp khí/Trang bị đặc biệt** (chỉ khác tên hiển thị trong tệp ngôn ngữ `.po` và bảng thông số JSON):
-    * **Tẩy Luyện / Kích Hoạt Huyết Mạch:** Tiêu hao vật phẩm/đan dược để khai mở từng nút Huyết Mạch (`Node 1 -> Node 10`), cộng dồn chỉ số phần trăm (`+ATK%`, `+CritRate%`, `+ElementalDMG%`).
-    * **Đột Phá Phẩm Chất (`Ascension`):** Khi kích hoạt đủ 10 nút Huyết Mạch, sử dụng Đan Dược Đột Phá để nâng bậc (ví dụ: *Phàm Thú -> Linh Thú -> Thánh Thú -> Thần Thú*), mở khóa ô kỹ năng mới và biến đổi ngoại hình.
+* **`BloodlineTrait` (`res://source/gameplay/companions/bloodline_trait.gd`):** Dùng chung một cấu trúc cho cả Thú cưng/Linh sủng và Pháp khí:
+  * **Kích Hoạt Nút Huyết Mạch (`Node 1 -> Node 10`):** Cộng dồn `%ATK`, `%CritRate`, `%ElementalDMG`.
+  * **Đột Phá Phẩm Chất (`Ascension`):** Đủ 10 nút thì dùng Đan Dược Đột Phá nâng bậc (*Phàm Thú -> Linh Thú -> Thánh Thú -> Thần Thú*).
 
 ---
 
-## 3. HỆ THỐNG TRANG BỊ 8 Ô, CHỈ SỐ & RƠI ĐỒ (`PLAYER PROGRESSION`)
+## 3. HỆ THỐNG TRANG BỊ 8 Ô, CHỈ SỐ & RƠI ĐỒ (`PlayerModel` & `LootDrop`)
 
-### 3.1. Quản Lý Chỉ Số & 8 Ô Trang Bị (`PlayerProgressionModel`)
-* **8 Ô Trang Bị Chuẩn:**
-  1. `MAIN_WEAPON` *(Vũ khí chính — quyết định chuỗi Combo Graph & hỗ trợ Ngự Kiếm nếu là Kiếm)*.
-  2. `SUB_WEAPON` *(Vũ khí phụ / Khiên / Pháp bảo — quyết định khả năng Đỡ & Phản đòn Parry)*.
-  3. `HELMET` *(Mũ / Trâm cài)*.
-  4. `ARMOR` *(Y phục / Chiến giáp)*.
-  5. `GLOVES` *(Hộ uyển / Găng tay)*.
-  6. `BOOTS` *(Giày / Hài)*.
-  7. `ACCESSORY_1` *(Nhẫn / Ngọc bội 1)*.
-  8. `ACCESSORY_2` *(Nhẫn / Ngọc bội 2)*.
-* **Công Thức Tổng Hợp Chỉ Số:** Mỗi lần mặc/tháo trang bị hoặc thay đổi bậc Huyết Mạch của Pet, `PlayerProgressionModel` tính lại tổng chỉ số (`MaxHP`, `MaxStamina`, `ATK`, `DEF`, `CritRate`, `CritMult`, `MoveSpeed`) và đẩy bản ghi cập nhật ngay vào `SaveSubsystem.put_profile(..., true)`.
+### 3.1. `PlayerModel` (`res://source/gameplay/progression/player_model.gd`)
+* Kế thừa `SaveableContract` (`CURRENT_SCHEMA_VERSION`, `serialize_state()`, `migrate_save_data()`).
+* **8 Ô Trang Bị Chuẩn:** `MAIN_WEAPON`, `SUB_WEAPON`, `HELMET`, `ARMOR`, `GLOVES`, `BOOTS`, `ACCESSORY_1`, `ACCESSORY_2` + `Mount Slot`.
+* Mỗi lần mặc/tháo trang bị hoặc nâng `BloodlineTrait`, tính lại tổng chỉ số (`MaxHP`, `MaxStamina`, `ATK`, `DEF`, `CritRate`, `CritMult`, `MoveSpeed`) và gọi `SaveSubsystem.save_contract_object(self)`.
 
-### 3.2. Hệ Thống Vật Phẩm Rơi (`LootDrop` — `res://source/gameplay/actors/loot_drop.gd`)
-* Lấy thực thể từ `ActorPool`, văng ra theo quỹ đạo parabol nhẹ khi quái bị tiêu diệt, hiển thị cột sáng phân biệt độ hiếm (Trắng, Lục, Lam, Tím, Vàng).
-* Tự động bật lực hút bay về phía Player (hoặc Thú cưng ở chế độ `MODE_SUPPORT`) khi nằm trong bán kính `3.5m` (Player) hoặc `10.0m` (Pet).
-* Khi chạm mục tiêu: Cộng vào túi đồ, ghi ngay vào `BinaryWalStorage` (`active.wal`), phát âm thanh từ `AudioPool` và thu hồi về `ActorPool`.
+### 3.2. `LootDrop` (`res://source/gameplay/actors/loot_drop.gd`)
+* Kế thừa `PoolableContract`, lấy từ `ActorPool`, văng parabol nhẹ kèm cột sáng phân biệt độ hiếm.
+* Bật lực hút bay về Player (`3.5m`) hoặc Companion ở `MODE_SUPPORT` (`10.0m`).
+* Khi nhặt: cộng túi đồ, ghi `SaveSubsystem`, phát SFX qua `AudioPool`, gọi `SpatialCullingSubsystem.unregister_visual()` và `request_return_to_pool()`.
 
 
 ================================================================================
 # GDD-04: MOBILE UI/UX (2026-2027), 3-TAB INVENTORY & FULL SETTINGS
-**DOCUMENT ID:** `GDD-04` | **MODULE PATH:** `res://source/gameplay/interface/` | **DEPENDENCIES:** `TDD-01`, `TDD-02`, `TDD-04`, `GDD-01`, `GDD-02`, `GDD-03`
+**DOCUMENT ID:** `GDD-04` | **MODULE PATHS:** `res://source/gameplay/ui/` | **DEPENDENCIES:** `STD-00`, `TDD-01..04`, `GDD-01..03`
 
-> **CHỈ THỊ THIẾT KẾ CHO AI:** Tài liệu này quy định chi tiết toàn bộ hệ thống giao diện người dùng (UI/UX/HUD) chuẩn thương mại Mobile hiện đại (kết hợp sự trực quan của **PUBG Mobile** và tính thẩm mỹ tinh gọn của **Genshin Impact / Zenless Zone Zero**). Toàn bộ giao diện phải tự động neo theo vùng an toàn màn hình tai thỏ/nốt ruồi (`DisplayServer.get_display_safe_area()`), và tuyệt đối không cấp phát rác khi hiển thị số sát thương hay bong bóng thoại.
+> **CHỈ THỊ THIẾT KẾ CHO AI:** Toàn bộ giao diện đặt tại `res://source/gameplay/ui/`, tự động neo theo vùng an toàn màn hình tai thỏ/nốt ruồi qua `SignalSubsystem.ui_safe_area_updated` (`DisplayServer.get_display_safe_area()`), và tuyệt đối không cấp phát rác khi hiện số sát thương hay bong bóng thoại (`FloatingUiPool`).
 
 ---
 
-## 1. GIAO DIỆN CHIẾN ĐẤU (`COMBAT HUD` & `TOUCH RIG`)
+## 1. GIAO DIỆN CHIẾN ĐẤU (`CombatHud` & `TouchPad`)
 
-### 1.1. Bố Cục HUD Neo Viền Thông Minh (`combat_hud.tscn`)
-* **Góc Trên Bên Trái (Cụm Sinh Lực & Trạng Thái):**
-  * Thanh HP và Thể lực (`Stamina`) thiết kế dạng thanh mảnh sắc nét, tích hợp thanh tụt máu trễ (Delayed Damage Bar) màu đỏ cam.
-  * Hàng biểu tượng Trạng thái bất lợi/Buff (`StatusEffectIcons`) xếp ngang bên dưới thanh Thể lực kèm đồng hồ đếm ngược hình tròn.
-  * **Nút Chuyển Chế Độ Pet / Linh Sủng:** Nút nhỏ gắn dưới cụm sinh lực cho phép bấm chạm đổi nhanh giữa 3 trạng thái (*Chiến đấu / Hỗ trợ nhặt đồ / Thu hồi*).
-* **Mép Trên Giữa Màn Hình (Thanh Máu Mục Tiêu Lớn — Top-Center Boss HUD):**
-  * Chỉ xuất hiện khi giao tranh với **Boss / Tinh Anh (Elite)** hoặc khi người chơi bật **Khóa mục tiêu (`Target Lock-on`)**.
-  * Hiển thị Tên Boss, Thanh HP lớn nhiều tầng, Thanh Phá Giáp (`Stagger Gauge`) và hàng biểu tượng Trạng thái bất lợi đang chịu (`Burn`, `Freeze`, `Stun`, `Armor Break`).
-* **Góc Trên Bên Phải (Cụm Điều Hướng & Chức Năng Nhanh):**
-  * **Minimap Tròn:** Xoay theo hướng Camera, hiển thị chấm đỏ kẻ địch, biểu tượng rương/nhiệm vụ và nón góc nhìn.
-  * **Dãy Nút Hệ Thống Gọn Nhẹ:** Nút mở **Balo 3-Tab** (phím tắt `Tab` / `B`), nút **Bản đồ lớn**, nút **Cài đặt (`Settings`)**, nút **Vòng tròn Biểu cảm (`😊`)** và nút **Cổng Wiki/Hướng dẫn Web**.
+### 1.1. Bố Cục HUD Neo Viền Thông Minh (`res://source/gameplay/ui/combat_hud.tscn/.gd`)
+* **Góc Trên Bên Trái:** Thanh HP + Stamina (Delayed Damage Bar), hàng `StatusEffectIcons`, nút chuyển nhanh 3 chế độ Pet.
+* **Mép Trên Giữa Màn Hình:** Boss/Target Lock-on HUD (Tên, HP nhiều tầng, Stagger Gauge, Status Icons).
+* **Góc Trên Bên Phải:** Minimap tròn xoay theo Camera + Dãy nút gọn nhẹ mở `InventoryView`, Bản đồ lớn, `SettingsView`, `EmoteWheel` (`😊`), và Cổng Wiki Web (`LiveOpsSubsystem.open_portal_page()`).
 
-### 1.2. Hệ Thống Thẻ Tên (`NameTags`), Thoại Nổi (`Speech Bubble`) & Biểu Cảm (`Radial Emote Wheel`)
-1. **Quy Tắc Hiển Thị Thẻ Tên (`Screen-Projected Nameplates` — Chiếu 2D từ `FloatingUIPool`):**
-   * **Quái thường:** Không treo thẻ tên hay icon trạng thái lên đầu; chỉ hiện một thanh máu siêu mảnh trên đầu trong **`3.0s` sau khi bị đánh trúng** rồi tự ẩn.
-   * **Thẻ Tên (`NameTag`) chỉ dùng cho 3 đối tượng:** **(1)** NPC quan trọng & người giao nhiệm vụ (kèm dấu `!` / `?`), **(2)** Thú cưng/Linh sủng của người chơi (có thể Bật/Tắt trong Settings), và **(3)** Cổng dịch chuyển / Điểm tương tác thế giới.
-2. **Bong Bóng Lời Thoại Nổi (`World Speech Bubble 💬`):**
-   * Lấy từ `FloatingUIPool`, tự động bật lên phía trên đầu Boss khi chuyển giai đoạn/tung chiêu tối thượng (`2.5s`) hoặc phía trên đầu NPC khi người chơi đi ngang qua trong bán kính `6.0m`, giúp đọc lời thoại trực quan mà không phải nhìn khung chat nhỏ.
-3. **Vòng Tròn Biểu Cảm (`Radial Emote Wheel`):**
-   * Chạm nút `😊` cạnh Minimap sẽ bung ra vòng tròn `6` đến `8` ô biểu cảm (Vẫy tay, Cười, Ngồi thiền, Vuốt ve Pet, Khiêu khích...). Vuốt ngón tay về hướng ô nào và thả tay ra là nhân vật thực hiện ngay hoạt ảnh biểu cảm kèm bong bóng cảm xúc. Tự động hủy ngay lập tức nếu nhân vật di chuyển hoặc bị tấn công.
+### 1.2. Thẻ Tên (`NameTags`), Thoại Nổi (`SpeechBubble`) & Biểu Cảm (`EmoteWheel`)
+1. **Quy Tắc Thẻ Tên (`FloatingUiPool` — `res://source/gameplay/ui/floating_ui_pool.gd`):**
+   * Quái thường chỉ hiện thanh máu siêu mảnh trên đầu trong **`3.0s` sau khi bị đánh**.
+   * `NameTag` chỉ dùng cho: **(1)** NPC nhiệm vụ (`!` / `?`), **(2)** Thú cưng/Linh sủng (tùy chọn bật/tắt trong `SettingsView`), và **(3)** Cổng dịch chuyển / Điểm tương tác.
+2. **Bong Bóng Lời Thoại Nổi (`SpeechBubble`):** Hiện trên đầu Boss (`2.5s`) hoặc NPC khi đi ngang (`6.0m`).
+3. **Vòng Tròn Biểu Cảm (`EmoteWheel` — `res://source/gameplay/ui/emote_wheel.tscn/.gd`):** `6–8` ô biểu cảm chạm-vuốt-thả; tự hủy ngay khi nhân vật di chuyển hoặc bị tấn công.
 
-### 1.3. Điều Khiển Cảm Ứng (`touch_rig.gd`) & Thuật Toán Lock-on Thông Minh
-* **Nửa Trái Màn Hình — Joystick Đa Chế Độ (`Floating` / `Fixed`):**
-  * Hỗ trợ chuyển đổi giữa **Floating** (chạm đâu đặt tâm ở đó — mặc định) và **Fixed** (cố định góc dưới trái), tích hợp **Sprint Lock** (kéo kịch lên trên 1 giây để tự động chạy nhanh).
-* **Nửa Phải Màn Hình — Cụm Nút Hành Động & Ngự Kiếm / Bay:**
-  * Nút **Đánh Thường** lớn ở góc dưới; **3 Nút Kỹ Năng**, **1 Nút Kỹ Năng Di Chuyển (Lướt/Lăn)** và **1 Nút Đỡ/Phản Đòn (`Block/Parry`)** xếp hình cánh cung bao quanh.
-  * **Nút Kích Hoạt Bay / Ngự Kiếm (`Flight Toggle`):** Nằm phía trên cụm kỹ năng; khi bấm vào sẽ chuyển cụm nút chiến đấu mặt đất sang cụm điều khiển bay (**Nút Tăng tốc `Boost`**, **Nút Hiệu chỉnh cân bằng Gyro `Calibrate`**, và **Nút Hạ cánh**).
+### 1.3. Điều Khiển Cảm Ứng (`TouchPad` — `res://source/gameplay/ui/touch_pad.gd`) & Lock-on
+* **Nửa Trái:** Joystick `Floating` / `Fixed` tích hợp **Sprint Lock** (kéo kịch lên trên 1s).
+* **Nửa Phải:** Nút Đánh Thường, 3 Nút Kỹ Năng, 1 Lướt/Lăn, 1 Đỡ/Parry và nút Chuyển chế độ Bay (đổi sang `Boost`, `Calibrate`, `Hạ cánh`).
 * **Thuật Toán Khóa Mục Tiêu Định Hướng (`Directional Auto Lock-on %`):**
-  * Tính điểm ưu tiên kết hợp hướng kéo Joystick và khoảng cách:
-    `Score = (dot(joystick_dir_3d, dir_to_enemy) * 0.7) + ((1.0 - dist / max_range) * 0.3)`
-  * Thanh trượt **Mức Độ Hỗ Trợ Lock-on (`0% -> 100%`, mặc định `65%`)**: Ở mức bán tự động (`1%–99%`), chỉ xoay góc đánh trong hình nón `±45°` phía trước hướng điều khiển; nếu người chơi kéo Joystick quay ngược lại để bỏ chạy hoặc đổi mục tiêu bên cạnh, hệ thống nhả khóa ngay lập tức.
+  `Score = (dot(joystick_dir_3d, dir_to_enemy) * 0.7) + ((1.0 - dist / max_range) * 0.3)`
+  Ở mức bán tự động (`1%–99%`), chỉ xoay hướng đánh trong hình nón `±45°`; kéo Joystick quay ngược lại sẽ nhả khóa tức thì.
 
 ---
 
-## 2. MÀN HÌNH NHÂN VẬT & BALO 3-TAB CHUẨN PUBG MOBILE (`character_inventory_overlay.tscn`)
+## 2. BALO 3-TAB (`InventoryView` — `res://source/gameplay/ui/inventory_view.tscn/.gd`)
 
-Mở bằng nút Balo trên HUD (hoặc phím `Tab` / `B`), thiết kế dạng cửa sổ chia cột trực quan với **3 Tab chuyển đổi tức thì**:
-
-1. **Tab 1 — Trang Bị & Nhân Vật (`Loadout & Character Stats`):**
-   * **Trung Tâm:** Sân khấu 3D hiển thị trực tiếp mô hình nhân vật đang mặc vũ khí và giáp hiện tại, cho phép vuốt ngón tay xoay 360 độ.
-   * **Hai Bên Nhân Vật:** 8 Ô Trang Bị (*Vũ khí chính, Vũ khí phụ, Mũ, Áo giáp, Găng tay, Giày, Nhẫn 1, Nhẫn 2*) + **Ô Phương Tiện Bay / Pháp Khí** (`Mount Slot`).
-   * **Cột Phải:** Bảng chỉ số chiến đấu tổng hợp (HP, Thể lực, Tấn công, Phòng thủ, Tỷ lệ Bạo kích, Sát thương Bạo kích, Kháng nguyên tố) kèm nút mở rộng xem toàn bộ chỉ số ẩn.
-2. **Tab 2 — Balo / Kho Đồ (`Backpack & Storage`):**
-   * **Bộ Lọc Nhanh:** *Tất cả / Vũ khí / Trang bị / Tiêu hao / Đan dược & Nguyên liệu*, kèm thanh hiển thị sức chứa (`45 / 100`).
-   * **Lưới Vật Phẩm:** Hiển thị biểu tượng, khung viền màu theo độ hiếm (Trắng, Lục, Lam, Tím, Vàng) và số lượng.
-   * **Khung Chi Tiết Bên Phải:** Tên món đồ (từ `.po`), chỉ số cộng thêm, cụm nút hành động (**Trang Bị / Sử Dụng / Cường Hóa / Vứt Bỏ**) và nút **Xem Truyền Thuyết (Lore)** (tải tệp `.bbcode` theo yêu cầu, đóng bảng là giải phóng RAM).
-3. **Tab 3 — Linh Sủng, Huyết Mạch & Kỹ Năng (`Companions, Bloodline & Skills`):**
-   * Quản lý danh sách **Thú Cưng / Linh Sủng**, giao diện khai mở **10 nút Huyết Mạch** và đột phá tiến hóa từ Thú cưng lên Linh sủng chiến đấu.
-   * Danh sách kỹ năng chủ động/bị động và kỹ năng di chuyển (`Dash/Roll/Blink`), cho phép nâng cấp và kéo thả gán vào các ô phím tắt ngoài HUD.
+1. **Tab 1 — Trang Bị & Nhân Vật:** Sân khấu 3D xoay 360° + 8 Ô Trang Bị + Ô Phương Tiện Bay + Bảng chỉ số tổng hợp.
+2. **Tab 2 — Balo / Kho Đồ:** Lọc nhanh, lưới vật phẩm theo màu độ hiếm, nút Trang Bị/Sử Dụng/Cường Hóa/Vứt Bỏ và nút mở **`LoreModal`** (`res://source/gameplay/ui/lore_modal.tscn/.gd`) nạp `.bbcode` theo yêu cầu.
+3. **Tab 3 — Linh Sủng, Huyết Mạch & Kỹ Năng:** Khai mở 10 nút `BloodlineTrait`, đột phá tiến hóa, và gán kỹ năng ra HUD.
 
 ---
 
-## 3. FULL BỘ CÀI ĐẶT CHUẨN GENSHIN IMPACT + PUBG MOBILE (`settings_panel.tscn`)
+## 3. FULL BỘ CÀI ĐẶT (`SettingsView` — `res://source/gameplay/ui/settings_view.tscn/.gd`)
 
-Lưu toàn bộ vào `user://config/preferences.cfg` qua `ConfigSubsystem` và áp dụng ngay lập tức khi thay đổi:
+Lưu toàn bộ qua `ConfigSubsystem` (`user://config/preferences.cfg`) và áp dụng ngay lập tức:
 
 ### Tab 1: Đồ Họa (`Graphics`)
-1. **Cấu Hình Tổng Thể (`Quality Presets`):** *Mượt (Tiết kiệm pin) / Cân bằng / HD (Cao) / Cực đại / Tùy chỉnh*.
-2. **Tốc Độ Khung Hình (`Frame Rate`):** `30 FPS` / `60 FPS` / `90 FPS` / `120 FPS` (tự động ẩn các mức vượt quá tần số quét tối đa của màn hình thiết bị).
-3. **Độ Phân Giải 3D (`Render Scale`):** `60% (Thấp)` / `75% (Trung bình)` / `90% (Cao)` / `100% (Gốc)` (sử dụng `Viewport.SCALING_3D_MODE_BILINEAR`).
-4. **Khử Răng Cưa (`Anti-Aliasing`):** `Tắt (Off)` / `FXAA` / `MSAA 2x` / `MSAA 4x`. *(Cấm MSAA 8x vì không hỗ trợ/gây tràn Tile Memory trên GPU Mobile)*.
-5. **Đổ Bóng (`Shadows`):** `Tắt (Off)` / `Thấp (1024)` / `Trung bình (2048)` / `Cao (4096)`.
-6. **Khoảng Cách Hiển Thị Thế Giới (`Chunk Render Distance`):** Thanh trượt từ **`1` Chunk (`32m`)** đến **`Max World Chunks`** (tự động tính theo kích thước bản đồ hiện tại, trần an toàn tối đa **`16` Chunks = `512m` bán kính**). Cập nhật tức thì `SpatialCullingSubsystem` và khoảng cách sương mù.
-7. **Chất Lượng Hiệu Ứng (`VFX Quality`):** `Tắt (Off)` / `Thấp (Low)` / `Trung bình (Medium)` / `Cao (High)` (điều chỉnh trực tiếp ngân sách của `VFXPool`; khi `Off` vẫn giữ vạch cảnh báo đòn đánh đỏ của Boss).
-8. **Hiển Thị Thẻ Tên Thú Cưng (`Show Companion NameTag`):** `Bật / Tắt`.
-9. **Độ Sáng Màn Hình (`Brightness`):** Thanh trượt `0.7` – `1.3`.
-10. **Tự Động Giảm Độ Phân Giải Khi Nóng Máy (`Dynamic Resolution Scaling`):** `Bật / Tắt`.
+1. **Quality Presets:** *Mượt / Cân bằng / HD / Cực đại / Tùy chỉnh*.
+2. **Frame Rate:** `30` / `60` / `90` / `120 FPS` (lọc theo `DisplayServer.screen_get_refresh_rate()`).
+3. **Render Scale:** `60%` / `75%` / `90%` / `100%` (`Viewport.SCALING_3D_MODE_BILINEAR`).
+4. **Anti-Aliasing:** `Off` / `FXAA` / `MSAA 2x` / `MSAA 4x` (cấm MSAA 8x; tự tắt `use_depth_foam` trên nước khi bật MSAA để tránh resolve tile memory).
+5. **Shadows:** `Off` / `Low (1024)` / `Med (2048)` / `High (4096)`.
+6. **Chunk Render Distance:** `1` -> `Max World Chunks` (trần phần cứng `16` Chunks = `512m`).
+7. **VFX Quality:** `Off` / `Low` / `Medium` / `High` (điều chỉnh ngân sách `VfxPool`).
+8. **Show Companion NameTag:** `Bật / Tắt`.
+9. **Brightness:** `0.7 – 1.3`.
+10. **Dynamic Resolution Scaling (DRS):** `Bật / Tắt`.
+11. **Gói Shader Cộng Đồng:** Nút mở **`ShaderPackModal`** (`res://source/gameplay/ui/shader_pack_modal.tscn/.gd`).
 
 ### Tab 2: Điều Khiển, Chiến Đấu & Cảm Biến (`Controls, Combat & Gyro`)
-1. **Chế Độ Joystick:** *Tự do (Floating)* / *Cố định (Fixed)*.
-2. **Độ Nhạy Xoay Camera (`Camera Sensitivity`):** Thanh trượt `20%` – `200%`.
-3. **Mức Độ Hỗ Trợ Khóa Mục Tiêu (`Auto Lock-on Assist`):** Thanh trượt `0%` (Tắt) – `100%` (Khóa cứng), mặc định `65%`.
-4. **Tốc Độ Xoay Camera Hỗ Trợ (`Combat Camera Assist Speed`):** Thanh trượt `0%` – `100%`.
-5. **Điều Khiển Bay Bằng Cảm Biến Con Quay (`Flight Gyroscope`):** `Bật / Tắt` (tự động tắt nếu máy không có cảm biến Gyro) + Thanh trượt **Độ Nhạy Gyro Khi Bay (`20%` – `200%`)**.
-6. **Tùy Chỉnh Bố Cục Nút HUD (`Customize Layout`):** Mở chế độ kéo thả vị trí, phóng to/thu nhỏ và chỉnh độ trong suốt của từng nút bấm trên màn hình (chuẩn PUBG Mobile).
+1. **Chế Độ Joystick:** `Floating` / `Fixed`.
+2. **Camera Sensitivity:** `20% – 200%`.
+3. **Auto Lock-on Assist:** `0% – 100%` (mặc định `65%`).
+4. **Combat Camera Assist Speed:** `0% – 100%`.
+5. **Flight Gyroscope:** `Bật / Tắt` + Độ nhạy `20% – 200%`.
+6. **Customize HUD Layout:** Kéo thả vị trí, tỷ lệ và độ mờ các nút trên HUD.
 
 ### Tab 3: Âm Thanh (`Audio`)
-1. **Âm Lượng Tổng (`Master Volume`):** `0% – 100%`.
-2. **Nhạc Nền (`BGM Volume`):** `0% – 100%`.
-3. **Hiệu Ứng Chiến Đấu (`SFX Volume`):** `0% – 100%`.
-4. **Giọng Nói / Lồng Tiếng (`Voice Volume`):** `0% – 100%`.
-5. **Âm Thanh Phản Hồi Giao Diện (`UI Click SFX`):** `Bật / Tắt`.
+1. **Master Volume**, **BGM Volume**, **SFX Volume**, **Voice Volume** (`0% – 100%`) và **UI Click SFX** (`Bật / Tắt`) — áp dụng trực tiếp vào `AudioServer` Buses.
 
 ### Tab 4: Ngôn Ngữ & Hệ Thống (`Language & System`)
-1. **Ngôn Ngữ Hiển Thị:** Tiếng Việt / English (nạp lại tệp `.po` ngay lập tức).
-2. **Cổng Thông Tin & Hỗ Trợ:** Nút mở Trang Chủ, Wiki Vật Phẩm, Hướng Dẫn Tân Thủ (đọc URL từ `live_ops_config.json`).
-3. **Quản Lý Dữ Liệu & Cập Nhật:** Hiển thị phiên bản Patch hiện tại, nút *Kiểm tra bản cập nhật thủ công*, nút *Dọn bộ nhớ đệm (`user://cache/`)*.
-4. **Thoát Trò Chơi An Toàn (`Save & Exit Game`):** Kích hoạt quy trình lưu tuần tự 4 bước qua `PlatformSubsystem` và đóng ứng dụng.
+1. **Ngôn Ngữ:** Tiếng Việt / English (nạp lại `.po` vào `TranslationServer`).
+2. **Cổng Thông Tin Web:** Trang Chủ, Wiki, Hướng Dẫn (`LiveOpsSubsystem`).
+3. **Dữ Liệu & Cập Nhật:** Phiên bản Patch, kiểm tra Patch thủ công, dọn `user://cache/`.
+4. **Thoát Trò Chơi An Toàn (`Save & Exit Game`):** Gọi `PlatformSubsystem.request_graceful_shutdown()`.
 
 
