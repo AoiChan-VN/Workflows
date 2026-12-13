@@ -2929,14 +2929,106 @@ static func compute_damage(atk: float, skill_mult: float, target_def: float, cri
 
 ## 2. Ma Trận Phân Loại Sinh Vật Theo Loài (`res://data/schemas/species.json`)
 
-Mọi sinh vật khi sinh ra từ `ActorPool` bắt buộc ánh xạ `SpeciesType` sang `LocomotionDomain`:
-
 | Mã Loài (`SpeciesType`) | Miền Vận Động (`LocomotionDomain`) | Quy Tắc Vật Lý & Năng Lực Bắt Buộc |
 | :--- | :--- | :--- |
 | `BEAST` / `HUMANOID` / `CONSTRUCT` | `TERRESTRIAL` (Mặt đất) | Chịu trọng lực (`is_on_floor()`), cấm gắn `FlightAbility`, kiểm tra mép vực qua `PhysicsServer3D` raycast. |
 | `AVIAN` / `DRAGON` / `SKY_SPIRIT` | `AERIAL` (Phi hành) | Gắn `FlightAbility` độc lập, tuần tra ở `preferred_altitude`, ép hạ cánh khi trúng `STUN` hoặc `FREEZE`. |
 | `AQUATIC` / `AMPHIBIAN` | `AMPHIBIOUS` (Lưỡng cư) | Di chuyển bình thường cả trên cạn lẫn dưới vùng mặt nước `stylized_water`. |
 | `WRAITH` / `ELEMENTAL` | `ETHEREAL` (Phi vật thể) | Lơ lửng cố định `0.8m` (`hover_offset`), miễn nhiễm bẫy mặt đất. |
+
+---
+
+## 3. Mã Nguồn Chuẩn Production (`status_effect.gd`)
+
+```gdscript
+# res://source/gameplay/combat/status_effect.gd
+class_name StatusEffect
+extends Node
+
+signal status_applied(status_id: StringName, duration_sec: float)
+signal status_removed(status_id: StringName)
+signal dot_damage_tick(amount: int, status_id: StringName)
+
+@export var target_mesh: MeshInstance3D
+@export var target_anim_tree: AnimationTree
+@export var head_socket: Node3D
+@export var chest_socket: Node3D
+
+var _active_timers: Dictionary[StringName, float] = {}
+var _dot_accum: float = 0.0
+
+func apply_status(status_id: StringName) -> void:
+	var catalog: CatalogSubsystem = GameEngine.get_subsystem(CatalogSubsystem) as CatalogSubsystem
+	if catalog == null:
+		return
+	var data: Dictionary = catalog.get_record(&"status_effects", status_id)
+	if data.is_empty():
+		return
+
+	var duration: float = maxf(0.2, float(data.get("duration_sec", 3.0)))
+	_active_timers[status_id] = maxf(_active_timers.get(status_id, 0.0), duration)
+	_apply_visual_layer(status_id, data, true)
+	status_applied.emit(status_id, duration)
+
+func has_status(status_id: StringName) -> bool:
+	return _active_timers.has(status_id)
+
+func is_movement_locked() -> bool:
+	return _active_timers.has(&"status_stun") or _active_timers.has(&"status_freeze")
+
+func clear_all() -> void:
+	for sid: StringName in _active_timers.keys():
+		_apply_visual_layer(sid, {}, false)
+		status_removed.emit(sid)
+	_active_timers.clear()
+	_dot_accum = 0.0
+
+func _physics_process(delta: float) -> void:
+	if _active_timers.is_empty():
+		return
+
+	var expired: Array[StringName] = []
+	for sid: StringName in _active_timers.keys():
+		var left: float = _active_timers[sid] - delta
+		if left <= 0.0:
+			expired.append(sid)
+		else:
+			_active_timers[sid] = left
+
+	for sid: StringName in expired:
+		_active_timers.erase(sid)
+		_apply_visual_layer(sid, {}, false)
+		status_removed.emit(sid)
+
+	_dot_accum += delta
+	if _dot_accum >= 1.0:
+		_dot_accum = 0.0
+		_process_dot_ticks()
+
+func _process_dot_ticks() -> void:
+	var catalog: CatalogSubsystem = GameEngine.get_subsystem(CatalogSubsystem) as CatalogSubsystem
+	if catalog == null:
+		return
+	for sid: StringName in _active_timers.keys():
+		var data: Dictionary = catalog.get_record(&"status_effects", sid)
+		var tick_dmg: int = int(data.get("dot_damage_per_sec", 0))
+		if tick_dmg > 0:
+			dot_damage_tick.emit(tick_dmg, sid)
+
+func _apply_visual_layer(status_id: StringName, data: Dictionary, active: bool) -> void:
+	if status_id == &"status_freeze":
+		if target_mesh != null:
+			target_mesh.set_instance_shader_parameter(&"freeze_amount", 1.0 if active else 0.0)
+		if target_anim_tree != null:
+			target_anim_tree.active = not active
+	elif active:
+		var vfx_id: StringName = StringName(str(data.get("vfx_id", "")))
+		var vfx_pool: VfxPool = GameEngine.get_subsystem(VfxPool) as VfxPool
+		if vfx_pool != null and not vfx_id.is_empty():
+			var anchor: Node3D = head_socket if status_id == &"status_stun" else chest_socket
+			var pos: Vector3 = anchor.global_position if anchor != null else (get_parent() as Node3D).global_position
+			vfx_pool.spawn_vfx(vfx_id, pos)
+```
 
 
 ================================================================================
@@ -2948,26 +3040,336 @@ Mọi sinh vật khi sinh ra từ `ActorPool` bắt buộc ánh xạ `SpeciesTyp
 
 ---
 
-## 1. Trí Tuệ Nhân Tạo (`EnemyAi`) & Tối Ưu CPU
+## 1. Cấu Trúc Scene Tree Chuẩn Của `CombatActor` (`.tscn`)
 
-1. **Máy Trạng Thái Gọn Nhẹ:** `AI_PATROL` (tuần tra bán kính `8.0m` quanh điểm neo) -> `AI_PURSUIT` (phát hiện `14.0m`, giới hạn đuổi `24.0m`) -> `AI_TELEGRAPH` (cảnh báo đỏ `0.35s` trước khi tung đòn, luôn được ưu tiên render kể cả khi `vfx_quality = 0`).
-2. **Tìm Đường C++ `NavigationServer3D`:** Khi có vật cản phức tạp, gọi `NavigationServer3D.map_get_path()` tối đa **`4Hz`** (`0.25s/lần`), tuyệt đối không tự viết thuật toán A* trong GDScript.
-3. **Throttling Khi Ngoài Màn Hình:** Gắn `VisibleOnScreenNotifier3D`; khi `screen_exited` -> tắt `AnimationTree.active = false` và hạ tần suất suy nghĩ AI từ `60Hz` xuống **`5Hz`**.
-4. **Thoại Nổi Boss (`SpeechBubble`):** Phát `speech_bubble_requested` qua `SignalSubsystem` khi chuyển Phase (`2.5s`) lấy nhãn từ `FloatingUiPool`.
+```text
+CombatActor (CharacterBody3D -> combat_actor.gd, CollisionLayer=3 EnemyBody, Mask=1 Terrain)
+├── MeshRoot (Node3D)
+│   └── BodyMesh (MeshInstance3D -> toon_mobile.gdshader)
+├── AnimationTree (C++ StateMachine)
+├── HurtboxArea (Area3D -> CollisionLayer=5 EnemyHurtbox, Monitoring=false)
+│   └── CollisionShape3D
+├── VisibilityNotifier (VisibleOnScreenNotifier3D)
+├── HeadTopSocket (Marker3D)
+├── ChestSocket (Marker3D)
+├── WeaponHandSocket (Marker3D)
+├── StatusEffect (status_effect.gd)
+└── EnemyAi (enemy_ai.gd)
+```
 
 ---
 
-## 2. Bầy Quái Số Lượng Lớn (`SwarmMultiMesh` — 1 Draw Call Trên `gl_compatibility`)
+## 2. Mã Nguồn Production Đầy Đủ
 
-* Khi cần hiển thị đàn 50–200 sinh vật nhỏ (cá, dơi, côn trùng, tiểu yêu), không dùng 200 `CombatActor`.
-* Dùng 1 `MultiMeshInstance3D` kết hợp **Vertex Animation Texture (VAT)**, đẩy ma trận biến đổi qua `RenderingServer.multimesh_instance_set_transform()` và pha hoạt ảnh qua `multimesh_instance_set_custom_data()` -> tốn đúng **1 Draw Call**.
+### 2.1. `res://source/gameplay/actors/combat_actor.gd`
+```gdscript
+# res://source/gameplay/actors/combat_actor.gd
+class_name CombatActor
+extends PoolableContract
 
----
+@export var max_hp: int = 100
+@export var def_stat: float = 10.0
+@export var body_mesh: MeshInstance3D
+@export var status_fx: StatusEffect
+@export var visibility_notifier: VisibleOnScreenNotifier3D
 
-## 3. `ActorPool` & `LootDrop`
+var actor_id: StringName = &""
+var current_hp: int = 100
+var is_boss: bool = false
+var _cull_cell: Vector2i = Vector2i.ZERO
+var _cull_registered: bool = false
 
-* **`ActorPool`:** Cấp phát tĩnh tối đa `25` `CombatActor` và `35` `LootDrop` lúc Boot. Khi thu hồi đối tượng, bắt buộc gọi `SpatialCullingSubsystem.unregister_visual()` trước khi gọi `on_pool_release()`.
-* **`LootDrop`:** Kế thừa `PoolableContract`, văng parabol nhẹ kèm tia sáng màu độ hiếm; tự động hút về Player (`3.5m`) hoặc Companion ở `MODE_SUPPORT` (`10.0m`); khi nhặt ghi `SaveSubsystem.put_profile()` và phát âm thanh qua `AudioPool`.
+func on_pool_acquire(spawn_context: Dictionary) -> void:
+	super.on_pool_acquire(spawn_context)
+	actor_id = StringName(str(spawn_context.get("actor_id", "mob_wolf")))
+	is_boss = bool(spawn_context.get("is_boss", false))
+	max_hp = maxi(1, int(spawn_context.get("max_hp", 100)))
+	def_stat = float(spawn_context.get("def", 10.0))
+	current_hp = max_hp
+
+	var culling: SpatialCullingSubsystem = GameEngine.get_subsystem(SpatialCullingSubsystem) as SpatialCullingSubsystem
+	if culling != null:
+		_cull_cell = culling.register_visual(self, global_position, false)
+		_cull_registered = true
+
+func on_pool_release() -> void:
+	if _cull_registered:
+		var culling: SpatialCullingSubsystem = GameEngine.get_subsystem(SpatialCullingSubsystem) as SpatialCullingSubsystem
+		if culling != null:
+			culling.unregister_visual(self, _cull_cell)
+		_cull_registered = false
+	if status_fx != null:
+		status_fx.clear_all()
+	super.on_pool_release()
+
+func apply_hit(raw_amount: int, is_crit: bool, status_id: StringName = &"") -> void:
+	if not _pool_active or current_hp <= 0:
+		return
+	current_hp = maxi(0, current_hp - raw_amount)
+	_trigger_hit_flash()
+
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.damage_number_requested.emit(global_position + Vector3(0.0, 1.8, 0.0), raw_amount, is_crit, &"")
+
+	if not status_id.is_empty() and status_fx != null:
+		status_fx.apply_status(status_id)
+
+	if current_hp <= 0:
+		_on_defeated()
+
+func _trigger_hit_flash() -> void:
+	if body_mesh == null:
+		return
+	body_mesh.set_instance_shader_parameter(&"hit_flash", 1.0)
+	var tw: Tween = create_tween()
+	tw.tween_method(func(val: float) -> void:
+		if is_instance_valid(body_mesh):
+			body_mesh.set_instance_shader_parameter(&"hit_flash", val)
+	, 1.0, 0.0, 0.12)
+
+func _on_defeated() -> void:
+	var pool: ActorPool = GameEngine.get_subsystem(ActorPool) as ActorPool
+	if pool != null:
+		pool.spawn_loot(&"item_gold_pouch", global_position)
+	request_return_to_pool()
+```
+
+### 2.2. `res://source/gameplay/actors/enemy_ai.gd` (`NavigationServer3D` 4Hz + Offscreen 5Hz)
+```gdscript
+# res://source/gameplay/actors/enemy_ai.gd
+class_name EnemyAi
+extends Node
+
+enum State { PATROL, PURSUIT, TELEGRAPH, RECOVER }
+
+@export var detect_radius: float = 14.0
+@export var leash_radius: float = 24.0
+@export var attack_range: float = 2.4
+@export var move_speed: float = 4.6
+@export var telegraph_sec: float = 0.35
+
+var current_state: State = State.PATROL
+var _home_anchor: Vector3 = Vector3.ZERO
+var _target_node: Node3D = null
+var _is_on_screen: bool = true
+var _ai_accum: float = 0.0
+var _nav_accum: float = 0.0
+var _telegraph_timer: float = 0.0
+var _cached_path: PackedVector3Array = PackedVector3Array()
+var _path_idx: int = 0
+
+func reset_anchor(anchor_pos: Vector3, player_target: Node3D) -> void:
+	_home_anchor = anchor_pos
+	_target_node = player_target
+	current_state = State.PATROL
+	_cached_path.clear()
+
+func set_on_screen(visible_on_screen: bool) -> void:
+	_is_on_screen = visible_on_screen
+
+func _physics_process(delta: float) -> void:
+	var tick_interval: float = (1.0 / 60.0) if _is_on_screen else 0.20 # 60Hz vs 5Hz offscreen
+	_ai_accum += delta
+	if _ai_accum < tick_interval:
+		return
+	var step_dt: float = _ai_accum
+	_ai_accum = 0.0
+
+	var body: CharacterBody3D = get_parent() as CharacterBody3D
+	if body == null or not body.visible:
+		return
+
+	match current_state:
+		State.PATROL:
+			if _target_node != null and body.global_position.distance_to(_target_node.global_position) <= detect_radius:
+				current_state = State.PURSUIT
+		State.PURSUIT:
+			_step_pursuit(body, step_dt)
+		State.TELEGRAPH:
+			_telegraph_timer -= step_dt
+			if _telegraph_timer <= 0.0:
+				_execute_attack(body)
+				current_state = State.RECOVER
+		State.RECOVER:
+			current_state = State.PURSUIT
+
+func _step_pursuit(body: CharacterBody3D, step_dt: float) -> void:
+	if _target_node == null or body.global_position.distance_to(_home_anchor) > leash_radius:
+		current_state = State.PATROL
+		return
+
+	var dist: float = body.global_position.distance_to(_target_node.global_position)
+	if dist <= attack_range:
+		current_state = State.TELEGRAPH
+		_telegraph_timer = telegraph_sec
+		var vfx_pool: VfxPool = GameEngine.get_subsystem(VfxPool) as VfxPool
+		if vfx_pool != null:
+			vfx_pool.spawn_vfx(&"vfx_boss_telegraph", body.global_position, {}, true)
+		return
+
+	_nav_accum += step_dt
+	if _nav_accum >= 0.25: # Max 4Hz NavigationServer3D C++ pathing
+		_nav_accum = 0.0
+		var nav_map: RID = body.get_world_3d().navigation_map
+		_cached_path = NavigationServer3D.map_get_path(nav_map, body.global_position, _target_node.global_position, true)
+		_path_idx = 0
+
+	var next_pt: Vector3 = _target_node.global_position
+	if _path_idx < _cached_path.size():
+		next_pt = _cached_path[_path_idx]
+		if body.global_position.distance_to(next_pt) < 0.8:
+			_path_idx += 1
+
+	var dir: Vector3 = next_pt - body.global_position
+	dir.y = 0.0
+	if dir.length_squared() > 0.001:
+		var norm_dir: Vector3 = dir.normalized()
+		body.velocity.x = norm_dir.x * move_speed
+		body.velocity.z = norm_dir.z * move_speed
+		body.rotation.y = lerp_angle(body.rotation.y, atan2(-norm_dir.x, -norm_dir.z), 10.0 * step_dt)
+		body.move_and_slide()
+
+func _execute_attack(body: CharacterBody3D) -> void:
+	var combat: CombatLoop = GameEngine.get_subsystem(CombatLoop) as CombatLoop
+	if combat == null:
+		return
+	var forward_origin: Vector3 = body.global_position - body.global_transform.basis.z * 1.4
+	combat.query_melee_targets(body.get_world_3d().space, forward_origin, 1.8, CombatLoop.HITBOX_MASK_PLAYER, [])
+```
+
+### 2.3. `res://source/gameplay/actors/swarm_multimesh.gd` (1 Draw Call VAT)
+```gdscript
+# res://source/gameplay/actors/swarm_multimesh.gd
+class_name SwarmMultiMesh
+extends MultiMeshInstance3D
+
+@export var boid_count: int = 80
+@export var swarm_radius: float = 12.0
+
+var _positions: PackedVector3Array = PackedVector3Array()
+var _phases: PackedFloat32Array = PackedFloat32Array()
+
+func _ready() -> void:
+	if multimesh == null:
+		return
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.use_custom_data = true
+	multimesh.instance_count = boid_count
+	_positions.resize(boid_count)
+	_phases.resize(boid_count)
+	for i: int in range(boid_count):
+		var angle: float = (float(i) / float(boid_count)) * TAU
+		_positions[i] = Vector3(cos(angle) * swarm_radius * 0.5, randf_range(1.0, 4.0), sin(angle) * swarm_radius * 0.5)
+		_phases[i] = randf() * TAU
+
+func _process(delta: float) -> void:
+	if not visible or multimesh == null:
+		return
+	var mm_rid: RID = multimesh.get_rid()
+	for i: int in range(boid_count):
+		_phases[i] += delta * 2.2
+		var p: Vector3 = _positions[i] + Vector3(cos(_phases[i]) * 0.4, sin(_phases[i] * 1.5) * 0.25, sin(_phases[i]) * 0.4)
+		RenderingServer.multimesh_instance_set_transform(mm_rid, i, Transform3D(Basis.IDENTITY, p))
+		RenderingServer.multimesh_instance_set_custom_data(mm_rid, i, Color(fmod(_phases[i], 1.0), 1.0, 0.0, 0.0))
+```
+
+### 2.4. `res://source/gameplay/actors/loot_drop.gd` & `res://source/gameplay/combat/actor_pool.gd`
+```gdscript
+# res://source/gameplay/actors/loot_drop.gd
+class_name LootDrop
+extends PoolableContract
+
+var item_id: StringName = &""
+var _magnet_target: Node3D = null
+var _cull_cell: Vector2i = Vector2i.ZERO
+
+func on_pool_acquire(spawn_context: Dictionary) -> void:
+	super.on_pool_acquire(spawn_context)
+	item_id = StringName(str(spawn_context.get("item_id", "item_gold_pouch")))
+	_magnet_target = null
+	var culling: SpatialCullingSubsystem = GameEngine.get_subsystem(SpatialCullingSubsystem) as SpatialCullingSubsystem
+	if culling != null:
+		_cull_cell = culling.register_visual(self, global_position, false)
+
+func on_pool_release() -> void:
+	var culling: SpatialCullingSubsystem = GameEngine.get_subsystem(SpatialCullingSubsystem) as SpatialCullingSubsystem
+	if culling != null:
+		culling.unregister_visual(self, _cull_cell)
+	_magnet_target = null
+	super.on_pool_release()
+
+func set_magnet_target(target: Node3D) -> void:
+	_magnet_target = target
+
+func _physics_process(delta: float) -> void:
+	if not _pool_active or _magnet_target == null:
+		return
+	global_position = global_position.lerp(_magnet_target.global_position + Vector3(0.0, 0.8, 0.0), 10.0 * delta)
+	if global_position.distance_to(_magnet_target.global_position) < 0.9:
+		var audio: AudioPool = GameEngine.get_subsystem(AudioPool) as AudioPool
+		if audio != null:
+			audio.play_2d_fast(&"sfx_loot_pickup")
+		request_return_to_pool()
+```
+
+```gdscript
+# res://source/gameplay/combat/actor_pool.gd
+class_name ActorPool
+extends SubsystemContract
+
+const MAX_ACTORS: int = 25
+const MAX_LOOT: int = 35
+
+var _actors: Array[CombatActor] = []
+var _loot: Array[LootDrop] = []
+
+func initialize_pool(actor_scene: PackedScene, loot_scene: PackedScene) -> void:
+	if actor_scene != null and _actors.is_empty():
+		for _i: int in range(MAX_ACTORS):
+			var a: CombatActor = actor_scene.instantiate() as CombatActor
+			if a != null:
+				a.on_pool_release()
+				a.pool_return_requested.connect(_on_item_returned)
+				add_child(a)
+				_actors.append(a)
+
+	if loot_scene != null and _loot.is_empty():
+		for _j: int in range(MAX_LOOT):
+			var l: LootDrop = loot_scene.instantiate() as LootDrop
+			if l != null:
+				l.on_pool_release()
+				l.pool_return_requested.connect(_on_item_returned)
+				add_child(l)
+				_loot.append(l)
+
+func spawn_actor(world_pos: Vector3, context: Dictionary) -> CombatActor:
+	for a: CombatActor in _actors:
+		if not a.is_pool_active():
+			a.global_position = world_pos
+			a.on_pool_acquire(context)
+			return a
+	return null
+
+func spawn_loot(item_id: StringName, world_pos: Vector3) -> LootDrop:
+	for l: LootDrop in _loot:
+		if not l.is_pool_active():
+			l.global_position = world_pos
+			l.on_pool_acquire({"item_id": item_id})
+			return l
+	return null
+
+func release_all_actors() -> void:
+	for a: CombatActor in _actors:
+		if a.is_pool_active():
+			a.on_pool_release()
+	for l: LootDrop in _loot:
+		if l.is_pool_active():
+			l.on_pool_release()
+
+func _on_item_returned(inst: PoolableContract) -> void:
+	inst.on_pool_release()
+```
 
 
 ================================================================================
@@ -2981,30 +3383,159 @@ Mọi sinh vật khi sinh ra từ `ActorPool` bắt buộc ánh xạ `SpeciesTyp
 
 ## 1. Phân Tầng Tiến Hóa (`CompanionActor` + `CompanionPool`)
 
-Thú cưng, Linh sủng và Pháp khí dùng chung kiến trúc dữ liệu & phát triển thông qua `CompanionPool` (`MAX_COMPANION_INSTANCES = 6`):
-
-1. **Bậc 1 — Thú Cưng (`TIER_PET`):**
-   * Đi theo cạnh nhân vật, **không có AI tấn công**.
-   * Cung cấp hào quang cộng chỉ số thụ động (`Passive Aura`) và tự động hút `LootDrop` trong bán kính `10.0m` khi ở `MODE_SUPPORT`.
-2. **Bậc 2 — Linh Sủng (`TIER_SPIRIT_BEAST`):**
-   * Mở khóa sau khi đột phá qua `BloodlineTrait`: đổi ngoại hình trưởng thành, mở khóa AI hỗ trợ chiến đấu.
-   * Nếu `"can_fly": true` trong `companions.json`, gắn rời `FlightAbility` để làm thú cưỡi bay 3D.
+1. **Bậc 1 — Thú Cưng (`TIER_PET`):** Đi theo cạnh nhân vật, không có AI tấn công, cộng hào quang thụ động và hút `LootDrop` trong `10.0m` khi ở `MODE_SUPPORT`.
+2. **Bậc 2 — Linh Sủng (`TIER_SPIRIT_BEAST`):** Đột phá qua `BloodlineTrait`, mở khóa AI hỗ trợ chiến đấu và gắn `FlightAbility` nếu `"can_fly": true`.
+3. **Rubber-Banding Steering (Cấm `NavigationAgent3D`):** Nội suy mượt về `CompanionFollowAnchor`; vượt `12.0m` phát VFX và dịch chuyển ngay về cạnh Player.
 
 ---
 
-## 2. Rubber-Banding Steering (Cấm `NavigationAgent3D`)
+## 2. Mã Nguồn Production Đầy Đủ
 
-* Tuyệt đối cấm dùng `NavigationAgent3D` cho Thú cưng/Linh sủng đi theo Player.
-* Bám theo điểm neo vô hình `CompanionFollowAnchor` phía sau vai trái nhân vật bằng nội suy vận tốc `lerp()`.
-* **Distance Warp:** Khi khoảng cách vượt `12.0m`, phát VFX nhỏ từ `VfxPool` và dịch chuyển ngay về cạnh `CompanionFollowAnchor`.
-* **3 Chế Độ Nhanh Trên HUD:** `MODE_COMBAT` / `MODE_SUPPORT` / `MODE_STOWED`.
+### 2.1. `res://source/gameplay/companions/companion_actor.gd`
+```gdscript
+# res://source/gameplay/companions/companion_actor.gd
+class_name CompanionActor
+extends PoolableContract
 
----
+enum Mode { COMBAT, SUPPORT, STOWED }
 
-## 3. Lõi Huyết Mạch & Pháp Khí (`BloodlineTrait`)
+const WARP_DISTANCE_METERS: float = 12.0
+const FOLLOW_LERP_SPEED: float = 6.5
 
-* Gồm 10 nút kích hoạt tuần tự (`Node 1 -> Node 10`), mỗi nút cộng dồn `%ATK`, `%CritRate`, `%ElementalDMG` đọc từ `CatalogSubsystem`.
-* Đủ 10 nút cho phép thực hiện **Đột Phá Phẩm Chất (`Ascension`)**: *Phàm Thú -> Linh Thú -> Thánh Thú -> Thần Thú*.
+var companion_id: StringName = &""
+var current_mode: Mode = Mode.SUPPORT
+var follow_anchor: Node3D = null
+var _cull_cell: Vector2i = Vector2i.ZERO
+
+func on_pool_acquire(spawn_context: Dictionary) -> void:
+	super.on_pool_acquire(spawn_context)
+	companion_id = StringName(str(spawn_context.get("companion_id", "pet_fox")))
+	follow_anchor = spawn_context.get("anchor", null) as Node3D
+	current_mode = Mode.SUPPORT
+	var culling: SpatialCullingSubsystem = GameEngine.get_subsystem(SpatialCullingSubsystem) as SpatialCullingSubsystem
+	if culling != null:
+		_cull_cell = culling.register_visual(self, global_position, false)
+
+func on_pool_release() -> void:
+	var culling: SpatialCullingSubsystem = GameEngine.get_subsystem(SpatialCullingSubsystem) as SpatialCullingSubsystem
+	if culling != null:
+		culling.unregister_visual(self, _cull_cell)
+	follow_anchor = null
+	super.on_pool_release()
+
+func set_mode(new_mode: Mode) -> void:
+	current_mode = new_mode
+	visible = (new_mode != Mode.STOWED) and _pool_active
+
+func _physics_process(delta: float) -> void:
+	if not _pool_active or current_mode == Mode.STOWED or follow_anchor == null:
+		return
+
+	var target_pos: Vector3 = follow_anchor.global_position
+	var dist: float = global_position.distance_to(target_pos)
+	if dist > WARP_DISTANCE_METERS:
+		var vfx: VfxPool = GameEngine.get_subsystem(VfxPool) as VfxPool
+		if vfx != null:
+			vfx.spawn_vfx(&"vfx_companion_warp", global_position)
+		global_position = target_pos
+		return
+
+	global_position = global_position.lerp(target_pos, FOLLOW_LERP_SPEED * delta)
+	var look_dir: Vector3 = target_pos - global_position
+	look_dir.y = 0.0
+	if look_dir.length_squared() > 0.01:
+		rotation.y = lerp_angle(rotation.y, atan2(-look_dir.x, -look_dir.z), 8.0 * delta)
+```
+
+### 2.2. `res://source/gameplay/companions/companion_pool.gd`
+```gdscript
+# res://source/gameplay/companions/companion_pool.gd
+class_name CompanionPool
+extends SubsystemContract
+
+const MAX_COMPANION_INSTANCES: int = 6
+
+var _pool: Array[CompanionActor] = []
+
+func initialize_pool(companion_scene: PackedScene) -> void:
+	if companion_scene == null or not _pool.is_empty():
+		return
+	for _i: int in range(MAX_COMPANION_INSTANCES):
+		var inst: CompanionActor = companion_scene.instantiate() as CompanionActor
+		if inst != null:
+			inst.on_pool_release()
+			inst.pool_return_requested.connect(_on_returned)
+			add_child(inst)
+			_pool.append(inst)
+
+func acquire_companion(companion_id: StringName, anchor: Node3D) -> CompanionActor:
+	for inst: CompanionActor in _pool:
+		if not inst.is_pool_active():
+			if anchor != null:
+				inst.global_position = anchor.global_position
+			inst.on_pool_acquire({"companion_id": companion_id, "anchor": anchor})
+			return inst
+	return null
+
+func release_all_companions() -> void:
+	for inst: CompanionActor in _pool:
+		if inst.is_pool_active():
+			inst.on_pool_release()
+
+func _on_returned(inst: PoolableContract) -> void:
+	inst.on_pool_release()
+```
+
+### 2.3. `res://source/gameplay/companions/bloodline_trait.gd`
+```gdscript
+# res://source/gameplay/companions/bloodline_trait.gd
+class_name BloodlineTrait
+extends SaveableContract
+
+const MAX_NODES_PER_TIER: int = 10
+const TIER_NAMES: Array[String] = ["Phàm Thú", "Linh Thú", "Thánh Thú", "Thần Thú"]
+
+var entity_id: StringName = &""
+var unlocked_nodes: int = 0
+var ascension_tier: int = 0 # 0..3
+
+func get_save_key() -> String:
+	return "bloodline_" + String(entity_id)
+
+func serialize_state() -> Dictionary:
+	return {
+		"schema_version": 1,
+		"entity_id": String(entity_id),
+		"nodes": unlocked_nodes,
+		"tier": ascension_tier
+	}
+
+func _apply_migrated_state(data: Dictionary) -> void:
+	entity_id = StringName(str(data.get("entity_id", "")))
+	unlocked_nodes = clampi(int(data.get("nodes", 0)), 0, MAX_NODES_PER_TIER)
+	ascension_tier = clampi(int(data.get("tier", 0)), 0, TIER_NAMES.size() - 1)
+
+func unlock_next_node() -> bool:
+	if unlocked_nodes >= MAX_NODES_PER_TIER:
+		return false
+	unlocked_nodes += 1
+	return true
+
+func try_ascend() -> bool:
+	if unlocked_nodes < MAX_NODES_PER_TIER or ascension_tier >= TIER_NAMES.size() - 1:
+		return false
+	ascension_tier += 1
+	unlocked_nodes = 0
+	return true
+
+func get_bonus_multipliers() -> Dictionary[StringName, float]:
+	var total_steps: int = ascension_tier * MAX_NODES_PER_TIER + unlocked_nodes
+	return {
+		&"atk_pct": float(total_steps) * 0.025,
+		&"crit_rate": float(total_steps) * 0.005,
+		&"elem_dmg_pct": float(ascension_tier) * 0.12
+	}
+```
 
 
 ================================================================================
@@ -3124,87 +3655,447 @@ func recalculate_stats() -> void:
 
 
 ================================================================================
-# Gameplay 11: Mobile HUD, TouchPad, Directional Lock-on & Floating UI
+# Gameplay 11: ActionCamera, Mobile HUD, TouchPad & Floating UI Pool
 
 **Document ID:** `GDD-11`  
-**Module Paths:** `res://source/gameplay/ui/combat_hud.gd`, `touch_pad.gd`, `floating_ui_pool.gd`, `emote_wheel.gd`  
+**Module Paths:** `res://source/gameplay/actors/action_camera.gd`, `res://source/gameplay/ui/combat_hud.gd`, `touch_pad.gd`, `floating_ui_pool.gd`, `emote_wheel.gd`  
 **Dependencies:** `STD-03`, `ENG-02`, `ENG-04`, `ENG-06`
 
 ---
 
-## 1. Bố Cục HUD Neo Viền & Safe Area (`DisplayServer.get_display_safe_area()`)
+## 1. `ActionCamera` (`res://source/gameplay/actors/action_camera.gd`)
 
-* Toàn bộ root panel của `CombatHud` lắng nghe `SignalSubsystem.ui_safe_area_updated` để tự động co giãn lề tránh tai thỏ/nốt ruồi trên mọi tỷ lệ màn hình Android & iOS.
-* **Góc Trên Trái:** Thanh HP + Stamina (Delayed Damage Bar dùng `create_tween()`), hàng `StatusEffectIcons`, nút chuyển nhanh 3 chế độ Pet.
-* **Mép Trên Giữa:** Thanh máu Boss / Mục tiêu khóa + Stagger Gauge + Status Icons.
-* **Góc Trên Phải:** Minimap tròn xoay theo `ActionCamera` + dãy nút gọn mở `InventoryView`, Bản đồ lớn, `SettingsView`, `EmoteWheel`, Cổng Wiki (`LiveOpsSubsystem`).
+* Dùng `SpringArm3D` lọc theo Layer `8` (`CameraOccluder = 1 << 7`) để tránh xuyên tường.
+* Tự động mở rộng FOV (`62.0 -> 75.0`) khi `FlightAbility.is_flying == true` và hỗ trợ `combat_camera_assist_speed`.
+
+```gdscript
+# res://source/gameplay/actors/action_camera.gd
+class_name ActionCamera
+extends Node3D
+
+@export var target_node: Node3D
+@export var spring_arm: SpringArm3D
+@export var camera: Camera3D
+@export var base_fov: float = 62.0
+@export var flight_fov: float = 75.0
+
+var _yaw: float = 0.0
+var _pitch: float = -0.35
+
+func _ready() -> void:
+	if spring_arm != null:
+		spring_arm.collision_mask = 1 << 7 # Layer 8: CameraOccluder
+
+func apply_look_delta(delta_px: Vector2) -> void:
+	var cfg: ConfigSubsystem = GameEngine.get_subsystem(ConfigSubsystem) as ConfigSubsystem
+	var sens: float = (cfg.camera_sensitivity if cfg != null else 1.0) * 0.004
+	_yaw -= delta_px.x * sens
+	_pitch = clampf(_pitch - delta_px.y * sens, -1.1, 0.65)
+
+func set_flight_fov(is_flying: bool) -> void:
+	if camera == null:
+		return
+	var tw: Tween = create_tween()
+	tw.tween_property(camera, "fov", flight_fov if is_flying else base_fov, 0.35)
+
+func get_camera_yaw() -> float:
+	return _yaw
+
+func _physics_process(delta: float) -> void:
+	if target_node == null:
+		return
+	global_position = global_position.lerp(target_node.global_position + Vector3(0.0, 1.5, 0.0), 14.0 * delta)
+	rotation.y = _yaw
+	if spring_arm != null:
+		spring_arm.rotation.x = _pitch
+```
 
 ---
 
-## 2. `TouchPad` & Thuật Toán Khóa Mục Tiêu Định Hướng
+## 2. `TouchPad` & Directional Auto Lock-on (`res://source/gameplay/ui/touch_pad.gd`)
 
-* **Nửa Trái:** Joystick `Floating` hoặc `Fixed` (tùy chọn trong `ConfigSubsystem`), tích hợp **Sprint Lock** khi kéo kịch lên trên `1.0s`.
-* **Nửa Phải:** Đánh thường, 3 Kỹ năng, 1 Lướt/Lăn, 1 Đỡ/Parry và nút Bay (`TAKE_OFF` / `BOOST` / `CALIBRATE` / `LAND`).
-* **Công Thức Directional Auto Lock-on (`lock_on_assist_percent`):**
-  ```gdscript
-  var score: float = (joystick_dir_3d.dot(dir_to_enemy) * 0.7) + ((1.0 - dist / max_range) * 0.3)
-  ```
-  Ở mức bán tự động (`1%–99%`), chỉ hỗ trợ xoay hướng đánh trong hình nón `±45°`; kéo Joystick ngược hướng sẽ nhả khóa tức thì.
+```gdscript
+# res://source/gameplay/ui/touch_pad.gd
+class_name TouchPad
+extends Control
+
+signal action_pressed(action_id: StringName)
+signal look_dragged(delta: Vector2)
+
+const MAX_JOYSTICK_RADIUS: float = 72.0
+
+var move_vector: Vector2 = Vector2.ZERO
+var is_sprint_locked: bool = false
+var _joy_touch_idx: int = -1
+var _cam_touch_idx: int = -1
+var _joy_origin: Vector2 = Vector2.ZERO
+var _sprint_hold_sec: float = 0.0
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		var t: InputEventScreenTouch = event as InputEventScreenTouch
+		var half_w: float = get_viewport_rect().size.x * 0.5
+		if t.pressed:
+			if t.position.x < half_w and _joy_touch_idx == -1:
+				_joy_touch_idx = t.index
+				_joy_origin = t.position
+			elif t.position.x >= half_w and _cam_touch_idx == -1:
+				_cam_touch_idx = t.index
+		else:
+			if t.index == _joy_touch_idx:
+				_joy_touch_idx = -1
+				move_vector = Vector2.ZERO
+				is_sprint_locked = false
+				_sprint_hold_sec = 0.0
+			elif t.index == _cam_touch_idx:
+				_cam_touch_idx = -1
+	elif event is InputEventScreenDrag:
+		var d: InputEventScreenDrag = event as InputEventScreenDrag
+		if d.index == _joy_touch_idx:
+			var offset: Vector2 = (d.position - _joy_origin).limit_length(MAX_JOYSTICK_RADIUS)
+			move_vector = offset / MAX_JOYSTICK_RADIUS
+		elif d.index == _cam_touch_idx:
+			look_dragged.emit(d.relative)
+
+func _process(delta: float) -> void:
+	if _joy_touch_idx != -1 and move_vector.y < -0.92:
+		_sprint_hold_sec += delta
+		if _sprint_hold_sec >= 1.0:
+			is_sprint_locked = true
+	else:
+		_sprint_hold_sec = 0.0
+
+static func score_lock_on_candidate(joy_dir_3d: Vector3, to_enemy: Vector3, max_range: float) -> float:
+	var dist: float = to_enemy.length()
+	if dist <= 0.001 or dist > max_range:
+		return -1.0
+	var dir_norm: Vector3 = to_enemy / dist
+	return (joy_dir_3d.dot(dir_norm) * 0.7) + ((1.0 - (dist / max_range)) * 0.3)
+```
 
 ---
 
-## 3. `FloatingUiPool` & `EmoteWheel`
+## 3. `FloatingUiPool` (`res://source/gameplay/ui/floating_ui_pool.gd`), `CombatHud` & `EmoteWheel`
 
-* **`FloatingUiPool`:** Cấp phát tĩnh `35` nhãn số sát thương, `20` thanh máu quái thường (chỉ hiện `3.0s` sau khi trúng đòn), và `8` bong bóng thoại nổi `SpeechBubble` (`2.5s` cho Boss / `6.0m` khi đi ngang NPC).
-* **NameTag:** Chỉ hiện cho NPC nhiệm vụ (`!`/`?`), Pet/Linh sủng (tùy chọn bật/tắt trong `SettingsView`) và Cổng dịch chuyển.
-* **`EmoteWheel`:** Vòng tròn 6–8 biểu cảm chạm-vuốt-thả; tự đóng ngay nếu nhân vật di chuyển hoặc trúng đòn.
+```gdscript
+# res://source/gameplay/ui/floating_ui_pool.gd
+class_name FloatingUiPool
+extends SubsystemContract
+
+const MAX_DAMAGE_LABELS: int = 35
+const MAX_HP_BARS: int = 20
+const MAX_SPEECH_BUBBLES: int = 8
+
+var _dmg_labels: Array[Label] = []
+var _dmg_cursor: int = 0
+var _speech_labels: Array[Label] = []
+var _speech_cursor: int = 0
+
+func on_subsystem_init() -> void:
+	for _i: int in range(MAX_DAMAGE_LABELS):
+		var lbl: Label = Label.new()
+		lbl.visible = false
+		add_child(lbl)
+		_dmg_labels.append(lbl)
+	for _j: int in range(MAX_SPEECH_BUBBLES):
+		var sb: Label = Label.new()
+		sb.visible = false
+		add_child(sb)
+		_speech_labels.append(sb)
+
+func on_subsystem_ready() -> void:
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.damage_number_requested.connect(_spawn_damage_number)
+		sig.speech_bubble_requested.connect(_spawn_speech_bubble)
+
+func _spawn_damage_number(world_pos: Vector3, amount: int, is_crit: bool, _tag_key: StringName) -> void:
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null or cam.is_position_behind(world_pos):
+		return
+	var lbl: Label = _dmg_labels[_dmg_cursor]
+	_dmg_cursor = (_dmg_cursor + 1) % MAX_DAMAGE_LABELS
+	lbl.text = str(amount) + ("!" if is_crit else "")
+	lbl.modulate = Color(1.0, 0.82, 0.2, 1.0) if is_crit else Color.WHITE
+	lbl.position = cam.unproject_position(world_pos)
+	lbl.visible = true
+
+	var tw: Tween = create_tween()
+	tw.tween_property(lbl, "position:y", lbl.position.y - 42.0, 0.55)
+	tw.parallel().tween_property(lbl, "modulate:a", 0.0, 0.55)
+	tw.tween_callback(func() -> void: lbl.visible = false)
+
+func _spawn_speech_bubble(target_node: Node3D, text_key: StringName, duration_sec: float) -> void:
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null or target_node == null or cam.is_position_behind(target_node.global_position):
+		return
+	var lbl: Label = _speech_labels[_speech_cursor]
+	_speech_cursor = (_speech_cursor + 1) % MAX_SPEECH_BUBBLES
+	lbl.text = tr(text_key)
+	lbl.position = cam.unproject_position(target_node.global_position + Vector3(0.0, 2.3, 0.0))
+	lbl.visible = true
+	var tw: Tween = create_tween()
+	tw.tween_interval(maxf(0.5, duration_sec))
+	tw.tween_callback(func() -> void: lbl.visible = false)
+```
+
+```gdscript
+# res://source/gameplay/ui/combat_hud.gd
+class_name CombatHud
+extends CanvasLayer
+
+@export var safe_margin: MarginContainer
+@export var hp_bar: ProgressBar
+@export var stamina_bar: ProgressBar
+@export var boss_bar_root: Control
+@export var emote_wheel: EmoteWheel
+
+func _ready() -> void:
+	var sig: SignalSubsystem = GameEngine.get_subsystem(SignalSubsystem) as SignalSubsystem
+	if sig != null:
+		sig.ui_safe_area_updated.connect(_on_safe_area_updated)
+		_on_safe_area_updated(DisplayServer.get_display_safe_area())
+
+func _on_safe_area_updated(rect: Rect2i) -> void:
+	if safe_margin == null:
+		return
+	var screen_size: Vector2i = DisplayServer.window_get_size()
+	safe_margin.add_theme_constant_override("margin_left", maxi(16, rect.position.x))
+	safe_margin.add_theme_constant_override("margin_top", maxi(12, rect.position.y))
+	safe_margin.add_theme_constant_override("margin_right", maxi(16, screen_size.x - rect.end.x))
+	safe_margin.add_theme_constant_override("margin_bottom", maxi(12, screen_size.y - rect.end.y))
+```
+
+```gdscript
+# res://source/gameplay/ui/emote_wheel.gd
+class_name EmoteWheel
+extends Control
+
+signal emote_selected(emote_id: StringName)
+
+const EMOTE_IDS: Array[StringName] = [&"wave", &"cheer", &"bow", &"laugh", &"alert", &"sit"]
+
+func open_wheel() -> void:
+	visible = true
+
+func close_wheel() -> void:
+	visible = false
+
+func select_by_index(idx: int) -> void:
+	if idx >= 0 and idx < EMOTE_IDS.size():
+		emote_selected.emit(EMOTE_IDS[idx])
+	close_wheel()
+```
 
 
 ================================================================================
-# Gameplay 12: 3-Tab Inventory, On-Demand Lore & `gl_compatibility` Settings UI
+# Gameplay 12: UI Views (`BootView`, `ShutdownView`, `InventoryView`, `SettingsView`, `LoreModal`, `ShaderPackModal`, `DebugProfilerHud`)
 
 **Document ID:** `GDD-12`  
-**Module Paths:** `res://source/gameplay/ui/inventory_view.gd`, `lore_modal.gd`, `settings_view.gd`, `shader_pack_modal.gd`, `debug_profiler_hud.gd`  
+**Module Paths:** `res://source/gameplay/ui/boot_view.gd`, `shutdown_view.gd`, `inventory_view.gd`, `lore_modal.gd`, `settings_view.gd`, `shader_pack_modal.gd`, `debug_profiler_hud.gd`  
 **Dependencies:** `ENG-03`, `ENG-04`, `ENG-12`, `ENG-13`, `GDD-02`, `GDD-10`
 
 ---
 
-## 1. Balo 3-Tab (`InventoryView`) & `LoreModal`
+## 1. Cấu Trúc & Mã Nguồn Các Màn Hình Hệ Thống (`BootView`, `ShutdownView`, `DebugProfilerHud`)
 
-1. **Tab 1 — Trang Bị & Nhân Vật:** Sân khấu 3D xoay 360° + 8 Ô Trang Bị + Ô Phương Tiện Bay + Bảng chỉ số tổng hợp từ `PlayerModel.computed_stats`.
-2. **Tab 2 — Balo / Kho Đồ:** Lọc theo loại vật phẩm, lưới ô màu theo độ hiếm, nút Trang Bị / Sử Dụng / Cường Hóa / Vứt Bỏ và nút mở `LoreModal` (gọi `LocaleSubsystem.load_lore_bbcode()` và giải phóng chuỗi ngay khi đóng).
-3. **Tab 3 — Linh Sủng, Huyết Mạch & Kỹ Năng:** Khai mở 10 nút `BloodlineTrait`, đột phá phẩm chất và gán kỹ năng ra `CombatHud`.
+### 1.1. `res://source/gameplay/ui/boot_view.gd` & `shutdown_view.gd`
+```gdscript
+# res://source/gameplay/ui/boot_view.gd
+class_name BootView
+extends CanvasLayer
+
+@export var progress_bar: ProgressBar
+@export var status_label: Label
+
+func set_progress(percent: float, msg: String) -> void:
+	if progress_bar != null:
+		progress_bar.value = clampf(percent, 0.0, 100.0)
+	if status_label != null:
+		status_label.text = msg
+```
+
+```gdscript
+# res://source/gameplay/ui/shutdown_view.gd
+class_name ShutdownView
+extends CanvasLayer
+
+@export var progress_bar: ProgressBar
+@export var status_label: Label
+
+func _ready() -> void:
+	visible = false
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	var plat: PlatformSubsystem = GameEngine.get_subsystem(PlatformSubsystem) as PlatformSubsystem
+	if plat != null:
+		plat.shutdown_started.connect(_on_started)
+		plat.shutdown_progress.connect(_on_progress)
+
+func _on_started(msg: String) -> void:
+	visible = true
+	if status_label != null:
+		status_label.text = msg
+
+func _on_progress(percent: float, msg: String) -> void:
+	if progress_bar != null:
+		progress_bar.value = percent
+	if status_label != null:
+		status_label.text = msg
+```
+
+### 1.2. `res://source/gameplay/ui/debug_profiler_hud.gd`
+```gdscript
+# res://source/gameplay/ui/debug_profiler_hud.gd
+class_name DebugProfilerHud
+extends CanvasLayer
+
+@export var telemetry_label: Label
+var _accum: float = 0.0
+
+func _ready() -> void:
+	visible = OS.is_debug_build()
+
+func _process(delta: float) -> void:
+	if not visible or telemetry_label == null:
+		return
+	_accum += delta
+	if _accum < 0.5:
+		return
+	_accum = 0.0
+	var mem: MemorySubsystem = GameEngine.get_subsystem(MemorySubsystem) as MemorySubsystem
+	var ram_mb: float = mem.get_static_memory_mb() if mem != null else 0.0
+	var draw_calls: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+	telemetry_label.text = "FPS: %d | RAM: %.1f MB | DrawCalls: %d" % [int(Engine.get_frames_per_second()), ram_mb, draw_calls]
+```
 
 ---
 
-## 2. Bảng Cài Đặt Đầy Đủ (`SettingsView` — Tối Ưu `gl_compatibility`)
+## 2. Balo 3-Tab (`InventoryView`), `LoreModal`, `SettingsView` & `ShaderPackModal`
 
-Mọi thay đổi lưu ngay vào `user://config/preferences.enc` (đã mã hóa AES-256 + HMAC-SHA256 qua `ConfigSubsystem`):
+```gdscript
+# res://source/gameplay/ui/lore_modal.gd
+class_name LoreModal
+extends Control
 
-### Tab 1: Đồ Họa (`Graphics` — GLES3 / ANGLE)
-* **Quality Presets:** *Mượt / Cân bằng / HD / Cực đại / Tùy chỉnh*.
-* **Frame Rate:** `30 / 60 / 90 / 120 FPS` (tự ẩn mức vượt quá `DisplayServer.screen_get_refresh_rate()`).
-* **Render Scale:** `60% / 75% / 90% / 100%` (`Viewport.SCALING_3D_MODE_BILINEAR`).
-* **Anti-Aliasing:** `Off / MSAA 2x` (cảnh báo & tự tắt `use_depth_foam` trên nước khi bật MSAA để tránh Tile-Based GPU resolve stall).
-* **Shadows:** `Off / Low (1024) / Med (2048) / High (4096)`.
-* **Chunk Render Distance:** `1 -> 16` Chunks (`512m`).
-* **VFX Quality:** `Off / Low / Medium / High` (`VfxPool` co giãn `0 / 15 / 30 / 45`).
-* **Show Companion NameTag / Brightness (`0.7–1.3`) / Dynamic Resolution Scaling (DRS)**.
-* **Gói Shader Cộng Đồng:** Mở `ShaderPackModal`.
+@export var title_label: Label
+@export var rich_body: RichTextLabel
 
-### Tab 2: Điều Khiển, Chiến Đấu & Cảm Biến
-* Joystick `Floating / Fixed`, `Camera Sensitivity (20%–200%)`, `Auto Lock-on Assist (0%–100%)`, `Combat Camera Assist Speed`, `Flight Gyroscope` + `Sensitivity`, `Customize HUD Layout` (kéo thả vị trí/độ mờ nút).
+func open_entry(category: String, entry_id: StringName, display_title: String) -> void:
+	var locale: LocaleSubsystem = GameEngine.get_subsystem(LocaleSubsystem) as LocaleSubsystem
+	if title_label != null:
+		title_label.text = display_title
+	if rich_body != null and locale != null:
+		rich_body.text = locale.load_lore_bbcode(category, entry_id)
+	visible = true
 
-### Tab 3: Âm Thanh (`AudioServer` Buses)
-* `Master`, `BGM`, `SFX`, `Voice` (`0%–100%`) và `UI Click SFX` (`Bật/Tắt`).
+func close_modal() -> void:
+	if rich_body != null:
+		rich_body.text = ""
+	visible = false
+```
 
-### Tab 4: Ngôn Ngữ & Hệ Thống
-* Ngôn ngữ (`vi` / `en`), Cổng Web (`LiveOpsSubsystem.open_portal_page()`), Kiểm tra cập nhật thủ công, Dọn `user://cache/`, và nút **Save & Exit Game** (`PlatformSubsystem.request_graceful_shutdown()`).
+```gdscript
+# res://source/gameplay/ui/inventory_view.gd
+class_name InventoryView
+extends Control
 
----
+@export var tab_container: TabContainer
+@export var stats_label: Label
+@export var lore_modal: LoreModal
 
-## 3. `DebugProfilerHud` (Chỉ Bật Trong Bản Debug)
-* Theo dõi FPS thực tế, Frame Time (`ms`), Static RAM (`MB`), số Draw Calls từ `RenderingServer.get_rendering_info()`, và số thực thể đang hoạt động trong 5 Pools.
+func refresh_from_model(model: PlayerModel) -> void:
+	if model == null or stats_label == null:
+		return
+	var s: Dictionary = model.computed_stats
+	stats_label.text = "HP: %d | ATK: %d | DEF: %d | CRIT: %d%%" % [
+		int(s.get(&"max_hp", 0.0)),
+		int(s.get(&"atk", 0.0)),
+		int(s.get(&"def", 0.0)),
+		int(roundf(float(s.get(&"crit_rate", 0.0)) * 100.0))
+	]
+```
+
+```gdscript
+# res://source/gameplay/ui/settings_view.gd
+class_name SettingsView
+extends Control
+
+func apply_graphics_preset(preset_id: int) -> void:
+	var cfg: ConfigSubsystem = GameEngine.get_subsystem(ConfigSubsystem) as ConfigSubsystem
+	if cfg == null:
+		return
+	cfg.quality_preset = clampi(preset_id, 0, 3)
+	match cfg.quality_preset:
+		0:
+			cfg.render_scale = 0.70
+			cfg.anti_aliasing = 0
+			cfg.shadow_quality = 0
+			cfg.vfx_quality = 1
+		1:
+			cfg.render_scale = 0.85
+			cfg.anti_aliasing = 0
+			cfg.shadow_quality = 1
+			cfg.vfx_quality = 2
+		2:
+			cfg.render_scale = 0.95
+			cfg.anti_aliasing = 0
+			cfg.shadow_quality = 2
+			cfg.vfx_quality = 2
+		3:
+			cfg.render_scale = 1.00
+			cfg.anti_aliasing = 1 # MSAA 2x an toàn vì render_scale == 1.0
+			cfg.shadow_quality = 3
+			cfg.vfx_quality = 3
+	cfg.apply_all_settings()
+	cfg.save_preferences()
+
+func trigger_save_and_exit() -> void:
+	var plat: PlatformSubsystem = GameEngine.get_subsystem(PlatformSubsystem) as PlatformSubsystem
+	if plat != null:
+		plat.request_graceful_shutdown()
+```
+
+```gdscript
+# res://source/gameplay/ui/shader_pack_modal.gd
+class_name ShaderPackModal
+extends Control
+
+@export var pack_list: ItemList
+@export var info_label: Label
+@export var apply_button: Button
+
+var _scanned_packs: Array[Dictionary] = []
+var _selected_idx: int = -1
+
+func open_modal() -> void:
+	visible = true
+	refresh_packs()
+
+func refresh_packs() -> void:
+	var sys: ShaderPackSubsystem = GameEngine.get_subsystem(ShaderPackSubsystem) as ShaderPackSubsystem
+	if sys == null or pack_list == null:
+		return
+	pack_list.clear()
+	_scanned_packs = sys.scan_available_packs()
+	for idx: int in range(_scanned_packs.size()):
+		var p: Dictionary = _scanned_packs[idx]
+		var valid: bool = bool(p.get("valid", false))
+		var label_text: String = str(p.get("name", p.get("file_name", "Pack")))
+		if not valid:
+			label_text = "[!] " + label_text
+		pack_list.add_item(label_text)
+		if not valid:
+			pack_list.set_item_custom_fg_color(idx, Color(0.95, 0.35, 0.35))
+
+func _on_apply_pressed() -> void:
+	if _selected_idx < 0 or _selected_idx >= _scanned_packs.size():
+		return
+	var sys: ShaderPackSubsystem = GameEngine.get_subsystem(ShaderPackSubsystem) as ShaderPackSubsystem
+	if sys != null:
+		var ok: bool = sys.apply_pack(str(_scanned_packs[_selected_idx].get("file_name", "")))
+		if info_label != null:
+			info_label.text = "Đã kích hoạt Shader Pack!" if ok else "Gói không tương thích GL_Compatibility, giữ nguyên mặc định."
+```
 
 
 ================================================================================
