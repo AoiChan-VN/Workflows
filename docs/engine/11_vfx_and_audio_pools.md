@@ -1,16 +1,12 @@
 # Engine 11: VFX Ring-Buffer (`VfxPool`) & Audio Priority Stealing (`AudioPool`)
 
 **Document ID:** `ENG-11`  
-**Module Paths:** `res://source/engine/rendering/vfx_pool.gd`, `res://source/engine/kernel/audio_pool.gd`  
+**Module Paths:** `res://source/engine/rendering/vfx_pool.gd`, `res://source/engine/kernel/audio_pool.gd`, `res://default_bus_layout.tres`  
 **Dependencies:** `STD-03`, `STD-04`, `ENG-06`
 
 ---
 
 ## 1. `VfxPool` (Ring-Buffer & Ngân Sách Tự Co Giãn)
-
-* Quản lý `GPUParticles3D` / `CPUParticles3D` đã khởi tạo sẵn từ lúc Boot.
-* Tự co giãn ngân sách theo `vfx_quality` từ `ConfigSubsystem`: `0` (Off — chỉ giữ vạch cảnh báo đỏ của Boss), `15` (Low), `30` (Medium), `45` (High).
-* Khi đầy ngân sách, tự động thu hồi hạt cũ nhất theo con trỏ vòng tròn (Ring-Buffer) `O(1)`.
 
 ```gdscript
 # res://source/engine/rendering/vfx_pool.gd
@@ -86,6 +82,103 @@ func _on_vfx_quality_changed(quality_tier: int) -> void:
 
 ## 2. `AudioPool` (`AudioServer` Buses & `AudioStreamPolyphonic`)
 
-* Toàn bộ điều chỉnh âm lượng, Mute khi ẩn app và hiệu ứng DSP (`AudioEffectLowPassFilter` khi lặn dưới nước hoặc bị choáng) chạy trên **`AudioServer` C++ Buses**: `Master`, `BGM`, `SFX`, `Voice`, `UI`.
-* **20 kênh `AudioStreamPlayer3D`** thường trú dùng cơ chế **Priority Stealing**: ưu tiên giữ kênh của Player và Boss; nếu toàn bộ 20 kênh đang phát, ghi đè kênh có `priority` thấp nhất hoặc xa Camera nhất.
-* Sử dụng **`AudioStreamPolyphonic`** cho các SFX tần suất cao (tiếng bước chân, va chạm liên hoàn, nhặt hàng loạt vàng/vật phẩm) để phát tới 16 âm chồng nhau trên 1 Node duy nhất.
+* **Cấu trúc `res://default_bus_layout.tres`:**
+  * Bus `0`: `Master`
+  * Bus `1`: `BGM` (send -> `Master`)
+  * Bus `2`: `SFX` (send -> `Master`, gắn `AudioEffectLowPassFilter` tắt mặc định, bật khi nhân vật lặn nước/choáng)
+  * Bus `3`: `Voice` (send -> `Master`)
+  * Bus `4`: `UI` (send -> `Master`)
+* **20 kênh `AudioStreamPlayer3D` Priority Stealing + 1 `AudioStreamPolyphonic` cho UI/chân/vũ khí lặp nhanh.**
+
+### `res://source/engine/kernel/audio_pool.gd`
+```gdscript
+# res://source/engine/kernel/audio_pool.gd
+class_name AudioPool
+extends SubsystemContract
+
+const MAX_3D_CHANNELS: int = 20
+
+var _streams: Dictionary[StringName, AudioStream] = {}
+var _channels: Array[AudioStreamPlayer3D] = []
+var _channel_priorities: PackedInt32Array = PackedInt32Array()
+var _poly_player: AudioStreamPlayer = null
+var _poly_playback: AudioStreamPlaybackPolyphonic = null
+var _bgm_player: AudioStreamPlayer = null
+
+func on_subsystem_init() -> void:
+	_channel_priorities.resize(MAX_3D_CHANNELS)
+	for i: int in range(MAX_3D_CHANNELS):
+		var p: AudioStreamPlayer3D = AudioStreamPlayer3D.new()
+		p.bus = &"SFX"
+		p.max_distance = 32.0
+		p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		add_child(p)
+		_channels.append(p)
+		_channel_priorities[i] = 0
+
+	var poly_stream: AudioStreamPolyphonic = AudioStreamPolyphonic.new()
+	poly_stream.polyphony = 16
+	_poly_player = AudioStreamPlayer.new()
+	_poly_player.bus = &"SFX"
+	_poly_player.stream = poly_stream
+	add_child(_poly_player)
+	_poly_player.play()
+	_poly_playback = _poly_player.get_stream_playback() as AudioStreamPlaybackPolyphonic
+
+	_bgm_player = AudioStreamPlayer.new()
+	_bgm_player.bus = &"BGM"
+	add_child(_bgm_player)
+
+func register_stream(sfx_id: StringName, stream: AudioStream) -> void:
+	if not sfx_id.is_empty() and stream != null:
+		_streams[sfx_id] = stream
+
+func play_2d_fast(sfx_id: StringName, volume_db: float = 0.0, pitch_scale: float = 1.0) -> void:
+	if _poly_playback == null or not _streams.has(sfx_id):
+		return
+	_poly_playback.play_stream(_streams[sfx_id], 0.0, volume_db, pitch_scale)
+
+func play_3d(sfx_id: StringName, world_pos: Vector3, priority: int = 1, pitch_scale: float = 1.0) -> void:
+	if not _streams.has(sfx_id):
+		return
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	var cam_pos: Vector3 = cam.global_position if cam != null else world_pos
+
+	var chosen_idx: int = -1
+	var worst_score: float = 999999.0
+
+	for i: int in range(MAX_3D_CHANNELS):
+		var ch: AudioStreamPlayer3D = _channels[i]
+		if not ch.playing:
+			chosen_idx = i
+			break
+		var dist: float = ch.global_position.distance_to(cam_pos)
+		var score: float = float(_channel_priorities[i]) * 100.0 - dist
+		if _channel_priorities[i] <= priority and score < worst_score:
+			worst_score = score
+			chosen_idx = i
+
+	if chosen_idx == -1:
+		return
+
+	var target: AudioStreamPlayer3D = _channels[chosen_idx]
+	target.stop()
+	target.stream = _streams[sfx_id]
+	target.global_position = world_pos
+	target.pitch_scale = pitch_scale
+	_channel_priorities[chosen_idx] = priority
+	target.play()
+
+func play_bgm(bgm_stream: AudioStream) -> void:
+	if _bgm_player == null or bgm_stream == null:
+		return
+	if _bgm_player.stream == bgm_stream and _bgm_player.playing:
+		return
+	_bgm_player.stream = bgm_stream
+	_bgm_player.play()
+
+func set_underwater_filter(enabled: bool) -> void:
+	var sfx_bus: int = AudioServer.get_bus_index(&"SFX")
+	if sfx_bus >= 0 and AudioServer.get_bus_effect_count(sfx_bus) > 0:
+		AudioServer.set_bus_effect_enabled(sfx_bus, 0, enabled)
+```

@@ -38,6 +38,7 @@ var _wal_file: FileAccess = null
 var _is_dirty: bool = false
 var _io_mutex: Mutex = Mutex.new()
 var _compaction_in_flight: bool = false
+var _compaction_task_id: int = -1
 
 func get_encryption_domain() -> StringName:
 	return _domain
@@ -87,13 +88,13 @@ func compact_to_sstable_async() -> void:
 		return
 	_compaction_in_flight = true
 	var snapshot: Dictionary = _memtable.duplicate(true)
-	_io_mutex.unlock()
-
-	WorkerThreadPool.add_task(func() -> void:
+	_compaction_task_id = WorkerThreadPool.add_task(func() -> void:
 		_write_snapshot_to_disk(snapshot)
 	)
+	_io_mutex.unlock()
 
 func compact_to_sstable_sync() -> bool:
+	_wait_pending_async_compaction()
 	_io_mutex.lock()
 	if not _is_dirty and FileAccess.file_exists(_sst_path):
 		_io_mutex.unlock()
@@ -101,6 +102,14 @@ func compact_to_sstable_sync() -> bool:
 	var snapshot: Dictionary = _memtable.duplicate(true)
 	_io_mutex.unlock()
 	return _write_snapshot_to_disk(snapshot)
+
+func _wait_pending_async_compaction() -> void:
+	_io_mutex.lock()
+	var pending_id: int = _compaction_task_id
+	_compaction_task_id = -1
+	_io_mutex.unlock()
+	if pending_id != -1:
+		WorkerThreadPool.wait_for_task_completion(pending_id)
 
 func _write_snapshot_to_disk(snapshot: Dictionary) -> bool:
 	var envelope: Dictionary = {

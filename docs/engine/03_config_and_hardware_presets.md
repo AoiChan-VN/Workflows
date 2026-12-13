@@ -163,7 +163,11 @@ func apply_all_settings() -> void:
 	if vp != null:
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		vp.scaling_3d_scale = render_scale
-		vp.msaa_3d = Viewport.MSAA_2X if anti_aliasing == 1 else Viewport.MSAA_DISABLED
+		# GLES3 (gl_compatibility): MSAA 2x chỉ an toàn khi render_scale == 1.0
+		if anti_aliasing == 1 and render_scale >= 0.99:
+			vp.msaa_3d = Viewport.MSAA_2X
+		else:
+			vp.msaa_3d = Viewport.MSAA_DISABLED
 
 	var shadow_sizes: Array[int] = [0, 1024, 2048, 4096]
 	var sz: int = shadow_sizes[clampi(shadow_quality, 0, 3)]

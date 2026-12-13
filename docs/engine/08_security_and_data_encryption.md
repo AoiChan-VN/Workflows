@@ -38,6 +38,7 @@ extends RefCounted
 
 const SEAL_DIR: String = "user://keystore/"
 const SEAL_FILE: String = "user://keystore/device_seal.bin"
+const FALLBACK_ID_FILE: String = "user://keystore/install_token.bin"
 
 var _crypto: Crypto = Crypto.new()
 var _master_ikm: PackedByteArray = PackedByteArray()
@@ -46,18 +47,17 @@ func initialize() -> void:
 	if not DirAccess.dir_exists_absolute(SEAL_DIR):
 		DirAccess.make_dir_recursive_absolute(SEAL_DIR)
 
-	var device_salt: PackedByteArray = PackedByteArray()
-	if FileAccess.file_exists(SEAL_FILE):
-		device_salt = FileAccess.get_file_as_bytes(SEAL_FILE)
-	if device_salt.size() != 32:
-		device_salt = _crypto.generate_random_bytes(32)
-		var f: FileAccess = FileAccess.open(SEAL_FILE, FileAccess.WRITE)
-		if f != null:
-			f.store_buffer(device_salt)
-			f.flush()
-			f.close()
+	var device_salt: PackedByteArray = _load_or_create_csprng_file(SEAL_FILE, 32)
 
-	var hw_id: PackedByteArray = OS.get_unique_id().to_utf8_buffer()
+	# Một số thiết bị Android/emulator trả về rỗng cho OS.get_unique_id()
+	# -> Fallback sang install_token.bin (CSPRNG 32B) kết hợp Native Keystore/Keychain khi đóng gói Store.
+	var raw_hw_id: String = OS.get_unique_id().strip_edges()
+	var hw_id: PackedByteArray
+	if raw_hw_id.is_empty():
+		hw_id = _load_or_create_csprng_file(FALLBACK_ID_FILE, 32)
+	else:
+		hw_id = raw_hw_id.to_utf8_buffer()
+
 	var pepper: PackedByteArray = _assemble_pepper()
 	var seed_buf: PackedByteArray = PackedByteArray()
 	seed_buf.append_array(device_salt)
@@ -69,12 +69,26 @@ func initialize() -> void:
 	hctx.update(seed_buf)
 	_master_ikm = hctx.finish()
 
-	# Stretch key 2048 rounds via HMAC-SHA256
 	for _i: int in range(64):
 		_master_ikm = _hmac_sha256(_master_ikm, pepper)
 
 	wipe_bytes(seed_buf)
 	wipe_bytes(pepper)
+	wipe_bytes(device_salt)
+	wipe_bytes(hw_id)
+
+func _load_or_create_csprng_file(path: String, size_bytes: int) -> PackedByteArray:
+	var buf: PackedByteArray = PackedByteArray()
+	if FileAccess.file_exists(path):
+		buf = FileAccess.get_file_as_bytes(path)
+	if buf.size() != size_bytes:
+		buf = _crypto.generate_random_bytes(size_bytes)
+		var f: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(buf)
+			f.flush()
+			f.close()
+	return buf
 
 func derive_domain_keys(domain: StringName) -> Dictionary[String, PackedByteArray]:
 	var info_enc: PackedByteArray = ("enc:" + String(domain)).to_utf8_buffer()
