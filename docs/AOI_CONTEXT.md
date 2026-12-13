@@ -503,7 +503,11 @@ func apply_all_settings() -> void:
 	if vp != null:
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		vp.scaling_3d_scale = render_scale
-		vp.msaa_3d = Viewport.MSAA_2X if anti_aliasing == 1 else Viewport.MSAA_DISABLED
+		# GLES3 (gl_compatibility): MSAA 2x chỉ an toàn khi render_scale == 1.0
+		if anti_aliasing == 1 and render_scale >= 0.99:
+			vp.msaa_3d = Viewport.MSAA_2X
+		else:
+			vp.msaa_3d = Viewport.MSAA_DISABLED
 
 	var shadow_sizes: Array[int] = [0, 1024, 2048, 4096]
 	var sz: int = shadow_sizes[clampi(shadow_quality, 0, 3)]
@@ -824,6 +828,7 @@ var _wal_file: FileAccess = null
 var _is_dirty: bool = false
 var _io_mutex: Mutex = Mutex.new()
 var _compaction_in_flight: bool = false
+var _compaction_task_id: int = -1
 
 func get_encryption_domain() -> StringName:
 	return _domain
@@ -873,13 +878,13 @@ func compact_to_sstable_async() -> void:
 		return
 	_compaction_in_flight = true
 	var snapshot: Dictionary = _memtable.duplicate(true)
-	_io_mutex.unlock()
-
-	WorkerThreadPool.add_task(func() -> void:
+	_compaction_task_id = WorkerThreadPool.add_task(func() -> void:
 		_write_snapshot_to_disk(snapshot)
 	)
+	_io_mutex.unlock()
 
 func compact_to_sstable_sync() -> bool:
+	_wait_pending_async_compaction()
 	_io_mutex.lock()
 	if not _is_dirty and FileAccess.file_exists(_sst_path):
 		_io_mutex.unlock()
@@ -887,6 +892,14 @@ func compact_to_sstable_sync() -> bool:
 	var snapshot: Dictionary = _memtable.duplicate(true)
 	_io_mutex.unlock()
 	return _write_snapshot_to_disk(snapshot)
+
+func _wait_pending_async_compaction() -> void:
+	_io_mutex.lock()
+	var pending_id: int = _compaction_task_id
+	_compaction_task_id = -1
+	_io_mutex.unlock()
+	if pending_id != -1:
+		WorkerThreadPool.wait_for_task_completion(pending_id)
 
 func _write_snapshot_to_disk(snapshot: Dictionary) -> bool:
 	var envelope: Dictionary = {
@@ -1120,6 +1133,7 @@ extends RefCounted
 
 const SEAL_DIR: String = "user://keystore/"
 const SEAL_FILE: String = "user://keystore/device_seal.bin"
+const FALLBACK_ID_FILE: String = "user://keystore/install_token.bin"
 
 var _crypto: Crypto = Crypto.new()
 var _master_ikm: PackedByteArray = PackedByteArray()
@@ -1128,18 +1142,17 @@ func initialize() -> void:
 	if not DirAccess.dir_exists_absolute(SEAL_DIR):
 		DirAccess.make_dir_recursive_absolute(SEAL_DIR)
 
-	var device_salt: PackedByteArray = PackedByteArray()
-	if FileAccess.file_exists(SEAL_FILE):
-		device_salt = FileAccess.get_file_as_bytes(SEAL_FILE)
-	if device_salt.size() != 32:
-		device_salt = _crypto.generate_random_bytes(32)
-		var f: FileAccess = FileAccess.open(SEAL_FILE, FileAccess.WRITE)
-		if f != null:
-			f.store_buffer(device_salt)
-			f.flush()
-			f.close()
+	var device_salt: PackedByteArray = _load_or_create_csprng_file(SEAL_FILE, 32)
 
-	var hw_id: PackedByteArray = OS.get_unique_id().to_utf8_buffer()
+	# Một số thiết bị Android/emulator trả về rỗng cho OS.get_unique_id()
+	# -> Fallback sang install_token.bin (CSPRNG 32B) kết hợp Native Keystore/Keychain khi đóng gói Store.
+	var raw_hw_id: String = OS.get_unique_id().strip_edges()
+	var hw_id: PackedByteArray
+	if raw_hw_id.is_empty():
+		hw_id = _load_or_create_csprng_file(FALLBACK_ID_FILE, 32)
+	else:
+		hw_id = raw_hw_id.to_utf8_buffer()
+
 	var pepper: PackedByteArray = _assemble_pepper()
 	var seed_buf: PackedByteArray = PackedByteArray()
 	seed_buf.append_array(device_salt)
@@ -1151,12 +1164,26 @@ func initialize() -> void:
 	hctx.update(seed_buf)
 	_master_ikm = hctx.finish()
 
-	# Stretch key 2048 rounds via HMAC-SHA256
 	for _i: int in range(64):
 		_master_ikm = _hmac_sha256(_master_ikm, pepper)
 
 	wipe_bytes(seed_buf)
 	wipe_bytes(pepper)
+	wipe_bytes(device_salt)
+	wipe_bytes(hw_id)
+
+func _load_or_create_csprng_file(path: String, size_bytes: int) -> PackedByteArray:
+	var buf: PackedByteArray = PackedByteArray()
+	if FileAccess.file_exists(path):
+		buf = FileAccess.get_file_as_bytes(path)
+	if buf.size() != size_bytes:
+		buf = _crypto.generate_random_bytes(size_bytes)
+		var f: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(buf)
+			f.flush()
+			f.close()
+	return buf
 
 func derive_domain_keys(domain: StringName) -> Dictionary[String, PackedByteArray]:
 	var info_enc: PackedByteArray = ("enc:" + String(domain)).to_utf8_buffer()
@@ -1502,17 +1529,146 @@ func clear_region_buckets() -> void:
 
 ## 1. Tối Ưu Đường Ống Kết Xuất `gl_compatibility`
 
-1. **`PsoPrewarmer`:** Gắn các `Material` thường trú lên `QuadMesh` ẩn và render qua 2 khung hình lúc Boot để trình điều khiển OpenGL ES 3.0 biên dịch và cache sẵn chương trình GLSL trước khi vào game.
+1. **`PsoPrewarmer`:** Gắn các `Material` thường trú lên `QuadMesh` ẩn và render qua 2 khung hình lúc Boot để OpenGL ES 3.0 biên dịch và cache sẵn chương trình GLSL trước khi vào game.
 2. **`MultiMeshScatter`:** Gộp toàn bộ cỏ, hoa, đá vụn theo từng ô `32m x 32m` vào `MultiMeshInstance3D` thông qua `RenderingServer.multimesh_allocate_data()` & `multimesh_instance_set_transform()`, giảm hàng nghìn node về 1 Draw Call mỗi cụm và tự động tắt khi bay cao `> 25m`.
 3. **Quy Tắc GLSL Trên `gl_compatibility`:**
-   * Dùng biến toàn cục `global uniform float wind_strength` và `global uniform vec2 wind_direction` (đồng bộ từ `project.godot`) để mọi cây cối lắc đồng bộ không tốn chi phí CPU.
-   * Nước (`stylized_water.gdshader`) mặc định dùng **Vertex Color `COLOR.r` làm độ sâu bờ** (`use_depth_foam = false`) để tránh sao chép `DEPTH_TEXTURE` gây nghẽn Tile-Based GPU; chỉ bật `use_depth_foam = true` ở cấu hình cao khi tắt MSAA.
+   * Giới hạn tối đa **16 `instance uniform`** mỗi shader để không vượt ngưỡng Uniform Buffer Object trên GLES3.
+   * Dùng biến toàn cục `global uniform float wind_strength` và `global uniform vec2 wind_direction` (đồng bộ từ `project.godot`).
+   * Nước (`stylized_water.gdshader`) mặc định dùng **Vertex Color `COLOR.r` làm độ sâu bờ** (`use_depth_foam = false`) để tránh sao chép `DEPTH_TEXTURE` gây nghẽn Tile-Based GPU.
+   * Với các GPU OpenGL ES 3.0 đời cũ lỗi Transform Feedback ở `GPUParticles3D`, `VfxPool` hỗ trợ tự chuyển sang prefab `CPUParticles3D` qua cờ `use_cpu_particles_fallback`.
 
 ---
 
-## 2. Mã Nguồn Shaders Chuẩn `gl_compatibility`
+## 2. Mã Nguồn Engine Rendering (`res://source/engine/rendering/`)
 
-### 2.1. `res://assets/shaders/toon_mobile.gdshader`
+### 2.1. `res://source/engine/rendering/pso_prewarmer.gd`
+```gdscript
+# res://source/engine/rendering/pso_prewarmer.gd
+class_name PsoPrewarmer
+extends SubsystemContract
+
+func prewarm_materials(materials: Array[Material]) -> void:
+	if materials.is_empty():
+		return
+	var staging_root: Node3D = Node3D.new()
+	staging_root.name = &"ShaderPrewarmStaging"
+	add_child(staging_root)
+
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2(0.1, 0.1)
+
+	for i: int in range(materials.size()):
+		var mat: Material = materials[i]
+		if mat == null:
+			continue
+		var mesh_inst: MeshInstance3D = MeshInstance3D.new()
+		mesh_inst.mesh = quad
+		mesh_inst.material_override = mat
+		mesh_inst.position = Vector3(float(i) * 0.2, -500.0, 0.0)
+		staging_root.add_child(mesh_inst)
+
+	await get_tree().process_frame
+	await get_tree().process_frame
+	staging_root.queue_free()
+```
+
+### 2.2. `res://source/engine/rendering/multimesh_scatter.gd`
+```gdscript
+# res://source/engine/rendering/multimesh_scatter.gd
+class_name MultiMeshScatter
+extends Node3D
+
+@export var scatter_mesh: Mesh
+@export var scatter_material: Material
+@export var is_micro_ground_detail: bool = true
+@export var visibility_end_meters: float = 96.0
+
+var _cell_meshes: Dictionary[Vector2i, MultiMeshInstance3D] = {}
+
+func build_from_transforms(transforms: Array[Transform3D], custom_colors: Array[Color] = []) -> void:
+	clear_scatter()
+	if scatter_mesh == null or transforms.is_empty():
+		return
+
+	var culling: SpatialCullingSubsystem = GameEngine.get_subsystem(SpatialCullingSubsystem) as SpatialCullingSubsystem
+	var grouped: Dictionary[Vector2i, Array] = {}
+	var color_grouped: Dictionary[Vector2i, Array] = {}
+
+	for i: int in range(transforms.size()):
+		var xf: Transform3D = transforms[i]
+		var cell: Vector2i = culling.world_to_cell(xf.origin) if culling != null else Vector2i.ZERO
+		if not grouped.has(cell):
+			grouped[cell] = []
+			color_grouped[cell] = []
+		grouped[cell].append(xf)
+		color_grouped[cell].append(custom_colors[i] if i < custom_colors.size() else Color.WHITE)
+
+	for cell: Vector2i in grouped.keys():
+		var list: Array = grouped[cell]
+		var colors: Array = color_grouped[cell]
+		var mm: MultiMesh = MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = not custom_colors.is_empty()
+		mm.mesh = scatter_mesh
+		mm.instance_count = list.size()
+
+		var mm_rid: RID = mm.get_rid()
+		for idx: int in range(list.size()):
+			RenderingServer.multimesh_instance_set_transform(mm_rid, idx, list[idx] as Transform3D)
+			if mm.use_colors:
+				RenderingServer.multimesh_instance_set_color(mm_rid, idx, colors[idx] as Color)
+
+		var inst: MultiMeshInstance3D = MultiMeshInstance3D.new()
+		inst.multimesh = mm
+		inst.material_override = scatter_material
+		inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		inst.visibility_range_end = visibility_end_meters
+		inst.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		add_child(inst)
+		_cell_meshes[cell] = inst
+
+		if culling != null:
+			var center_pos: Vector3 = Vector3((float(cell.x) + 0.5) * 32.0, 0.0, (float(cell.y) + 0.5) * 32.0)
+			culling.register_visual(inst, center_pos, is_micro_ground_detail)
+
+func clear_scatter() -> void:
+	var culling: SpatialCullingSubsystem = GameEngine.get_subsystem(SpatialCullingSubsystem) as SpatialCullingSubsystem
+	for cell: Vector2i in _cell_meshes.keys():
+		var inst: MultiMeshInstance3D = _cell_meshes[cell]
+		if culling != null and is_instance_valid(inst):
+			culling.unregister_visual(inst, cell)
+		if is_instance_valid(inst):
+			inst.queue_free()
+	_cell_meshes.clear()
+```
+
+### 2.3. `res://source/engine/rendering/environment_fx.gd`
+```gdscript
+# res://source/engine/rendering/environment_fx.gd
+class_name EnvironmentFx
+extends Node
+
+@export var world_environment: WorldEnvironment
+@export var sun_light: DirectionalLight3D
+
+func apply_graphics_quality(shadow_quality: int, brightness: float) -> void:
+	if sun_light != null:
+		sun_light.shadow_enabled = shadow_quality > 0
+	if world_environment != null and world_environment.environment != null:
+		world_environment.environment.adjustment_enabled = true
+		world_environment.environment.adjustment_brightness = clampf(brightness, 0.7, 1.3)
+
+func set_wind_parameters(strength: float, dir: Vector2) -> void:
+	RenderingServer.global_shader_parameter_set(&"wind_strength", clampf(strength, 0.0, 2.0))
+	if dir.length_squared() > 0.001:
+		RenderingServer.global_shader_parameter_set(&"wind_direction", dir.normalized())
+```
+
+---
+
+## 3. Mã Nguồn Shaders Chuẩn `gl_compatibility`
+
+### 3.1. `res://assets/shaders/toon_mobile.gdshader`
 ```glsl
 shader_type spatial;
 render_mode cull_back, diffuse_toon, specular_toon;
@@ -1548,7 +1704,7 @@ void light() {
 }
 ```
 
-### 2.2. `res://assets/shaders/vegetation_wind.gdshader`
+### 3.2. `res://assets/shaders/vegetation_wind.gdshader`
 ```glsl
 shader_type spatial;
 render_mode cull_disabled, diffuse_toon;
@@ -1579,7 +1735,7 @@ void fragment() {
 }
 ```
 
-### 2.3. `res://assets/shaders/stylized_water.gdshader`
+### 3.3. `res://assets/shaders/stylized_water.gdshader`
 ```glsl
 shader_type spatial;
 render_mode cull_back, blend_mix;
@@ -1628,16 +1784,12 @@ void fragment() {
 # Engine 11: VFX Ring-Buffer (`VfxPool`) & Audio Priority Stealing (`AudioPool`)
 
 **Document ID:** `ENG-11`  
-**Module Paths:** `res://source/engine/rendering/vfx_pool.gd`, `res://source/engine/kernel/audio_pool.gd`  
+**Module Paths:** `res://source/engine/rendering/vfx_pool.gd`, `res://source/engine/kernel/audio_pool.gd`, `res://default_bus_layout.tres`  
 **Dependencies:** `STD-03`, `STD-04`, `ENG-06`
 
 ---
 
 ## 1. `VfxPool` (Ring-Buffer & Ngân Sách Tự Co Giãn)
-
-* Quản lý `GPUParticles3D` / `CPUParticles3D` đã khởi tạo sẵn từ lúc Boot.
-* Tự co giãn ngân sách theo `vfx_quality` từ `ConfigSubsystem`: `0` (Off — chỉ giữ vạch cảnh báo đỏ của Boss), `15` (Low), `30` (Medium), `45` (High).
-* Khi đầy ngân sách, tự động thu hồi hạt cũ nhất theo con trỏ vòng tròn (Ring-Buffer) `O(1)`.
 
 ```gdscript
 # res://source/engine/rendering/vfx_pool.gd
@@ -1713,9 +1865,106 @@ func _on_vfx_quality_changed(quality_tier: int) -> void:
 
 ## 2. `AudioPool` (`AudioServer` Buses & `AudioStreamPolyphonic`)
 
-* Toàn bộ điều chỉnh âm lượng, Mute khi ẩn app và hiệu ứng DSP (`AudioEffectLowPassFilter` khi lặn dưới nước hoặc bị choáng) chạy trên **`AudioServer` C++ Buses**: `Master`, `BGM`, `SFX`, `Voice`, `UI`.
-* **20 kênh `AudioStreamPlayer3D`** thường trú dùng cơ chế **Priority Stealing**: ưu tiên giữ kênh của Player và Boss; nếu toàn bộ 20 kênh đang phát, ghi đè kênh có `priority` thấp nhất hoặc xa Camera nhất.
-* Sử dụng **`AudioStreamPolyphonic`** cho các SFX tần suất cao (tiếng bước chân, va chạm liên hoàn, nhặt hàng loạt vàng/vật phẩm) để phát tới 16 âm chồng nhau trên 1 Node duy nhất.
+* **Cấu trúc `res://default_bus_layout.tres`:**
+  * Bus `0`: `Master`
+  * Bus `1`: `BGM` (send -> `Master`)
+  * Bus `2`: `SFX` (send -> `Master`, gắn `AudioEffectLowPassFilter` tắt mặc định, bật khi nhân vật lặn nước/choáng)
+  * Bus `3`: `Voice` (send -> `Master`)
+  * Bus `4`: `UI` (send -> `Master`)
+* **20 kênh `AudioStreamPlayer3D` Priority Stealing + 1 `AudioStreamPolyphonic` cho UI/chân/vũ khí lặp nhanh.**
+
+### `res://source/engine/kernel/audio_pool.gd`
+```gdscript
+# res://source/engine/kernel/audio_pool.gd
+class_name AudioPool
+extends SubsystemContract
+
+const MAX_3D_CHANNELS: int = 20
+
+var _streams: Dictionary[StringName, AudioStream] = {}
+var _channels: Array[AudioStreamPlayer3D] = []
+var _channel_priorities: PackedInt32Array = PackedInt32Array()
+var _poly_player: AudioStreamPlayer = null
+var _poly_playback: AudioStreamPlaybackPolyphonic = null
+var _bgm_player: AudioStreamPlayer = null
+
+func on_subsystem_init() -> void:
+	_channel_priorities.resize(MAX_3D_CHANNELS)
+	for i: int in range(MAX_3D_CHANNELS):
+		var p: AudioStreamPlayer3D = AudioStreamPlayer3D.new()
+		p.bus = &"SFX"
+		p.max_distance = 32.0
+		p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		add_child(p)
+		_channels.append(p)
+		_channel_priorities[i] = 0
+
+	var poly_stream: AudioStreamPolyphonic = AudioStreamPolyphonic.new()
+	poly_stream.polyphony = 16
+	_poly_player = AudioStreamPlayer.new()
+	_poly_player.bus = &"SFX"
+	_poly_player.stream = poly_stream
+	add_child(_poly_player)
+	_poly_player.play()
+	_poly_playback = _poly_player.get_stream_playback() as AudioStreamPlaybackPolyphonic
+
+	_bgm_player = AudioStreamPlayer.new()
+	_bgm_player.bus = &"BGM"
+	add_child(_bgm_player)
+
+func register_stream(sfx_id: StringName, stream: AudioStream) -> void:
+	if not sfx_id.is_empty() and stream != null:
+		_streams[sfx_id] = stream
+
+func play_2d_fast(sfx_id: StringName, volume_db: float = 0.0, pitch_scale: float = 1.0) -> void:
+	if _poly_playback == null or not _streams.has(sfx_id):
+		return
+	_poly_playback.play_stream(_streams[sfx_id], 0.0, volume_db, pitch_scale)
+
+func play_3d(sfx_id: StringName, world_pos: Vector3, priority: int = 1, pitch_scale: float = 1.0) -> void:
+	if not _streams.has(sfx_id):
+		return
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	var cam_pos: Vector3 = cam.global_position if cam != null else world_pos
+
+	var chosen_idx: int = -1
+	var worst_score: float = 999999.0
+
+	for i: int in range(MAX_3D_CHANNELS):
+		var ch: AudioStreamPlayer3D = _channels[i]
+		if not ch.playing:
+			chosen_idx = i
+			break
+		var dist: float = ch.global_position.distance_to(cam_pos)
+		var score: float = float(_channel_priorities[i]) * 100.0 - dist
+		if _channel_priorities[i] <= priority and score < worst_score:
+			worst_score = score
+			chosen_idx = i
+
+	if chosen_idx == -1:
+		return
+
+	var target: AudioStreamPlayer3D = _channels[chosen_idx]
+	target.stop()
+	target.stream = _streams[sfx_id]
+	target.global_position = world_pos
+	target.pitch_scale = pitch_scale
+	_channel_priorities[chosen_idx] = priority
+	target.play()
+
+func play_bgm(bgm_stream: AudioStream) -> void:
+	if _bgm_player == null or bgm_stream == null:
+		return
+	if _bgm_player.stream == bgm_stream and _bgm_player.playing:
+		return
+	_bgm_player.stream = bgm_stream
+	_bgm_player.play()
+
+func set_underwater_filter(enabled: bool) -> void:
+	var sfx_bus: int = AudioServer.get_bus_index(&"SFX")
+	if sfx_bus >= 0 and AudioServer.get_bus_effect_count(sfx_bus) > 0:
+		AudioServer.set_bus_effect_enabled(sfx_bus, 0, enabled)
+```
 
 
 ================================================================================
@@ -1729,19 +1978,149 @@ func _on_vfx_quality_changed(quality_tier: int) -> void:
 
 ## 1. Kiểm Duyệt & Cách Ly Gói Shader Cộng Đồng
 
-1. **Thư Mục & Định Dạng:** Hỗ trợ nạp trực tiếp thư mục giải nén hoặc tệp `.zip` tại `user://shader_packs/` thông qua lớp `ZIPReader` C++. Lưu lựa chọn kích hoạt được mã hóa tại `user://shader_packs/active_pack.enc`.
-2. **Whitelist 7 Slots Được Phép Ghi Đè:**
-   * `character_toon.gdshader`
-   * `environment_terrain.gdshader`
-   * `vegetation_wind.gdshader`
-   * `stylized_water.gdshader`
-   * `sky_atmosphere.gdshader`
-   * `vfx_particles.gdshader`
-   * `post_process.gdshader`
-3. **Chặn Mã Độc & Rò Rỉ `gl_compatibility`:**
-   * Từ chối ngay lập tức mọi gói thiếu `pack.json` hợp lệ, hoặc chứa tệp ngoài whitelist (`.gd`, `.cs`, `.pck`, `.so`, `.dll`, `.exe`, `.sh`, `.dylib`).
-   * Quét cú pháp GLSL chặn từ khóa không tương thích `gl_compatibility` (như `compute`, `imageStore`, `shared`) trước khi biên dịch thử.
-   * **Áp dụng an toàn (`Apply`):** Chạm xem trước thông tin -> chỉ khi người chơi bấm **Kích Hoạt (Apply)** mới biên dịch. Nếu biên dịch lỗi, tự động rollback về gói mặc định và đánh dấu gói lỗi trên `ShaderPackModal`.
+1. **Thư Mục & Định Dạng:** Hỗ trợ nạp tệp `.zip` tại `user://shader_packs/` qua `ZIPReader`. Lưu tên gói đang kích hoạt tại `user://shader_packs/active_pack.enc` (mã hóa AES-256 + HMAC-SHA256).
+2. **Whitelist 7 Slots:** `character_toon.gdshader`, `environment_terrain.gdshader`, `vegetation_wind.gdshader`, `stylized_water.gdshader`, `sky_atmosphere.gdshader`, `vfx_particles.gdshader`, `post_process.gdshader`.
+3. **Bảo Mật & Tương Thích `gl_compatibility`:** Từ chối ngay lập tức gói thiếu `pack.json`, chứa tệp thực thi/script (`.gd`, `.cs`, `.pck`, `.so`, `.dll`, `.exe`, `.sh`), hoặc chứa từ khóa không chạy trên GLES3 (`compute`, `imageStore`, `shared`).
+
+---
+
+## 2. Mã Nguồn Chuẩn Production (`shader_pack_subsystem.gd`)
+
+```gdscript
+# res://source/engine/rendering/shader_pack_subsystem.gd
+class_name ShaderPackSubsystem
+extends SubsystemContract
+
+const PACKS_DIR: String = "user://shader_packs/"
+const ACTIVE_CFG_PATH: String = "user://shader_packs/active_pack.enc"
+const ENC_DOMAIN: StringName = &"shader_packs"
+
+const WHITELIST_SLOTS: Array[String] = [
+	"character_toon.gdshader",
+	"environment_terrain.gdshader",
+	"vegetation_wind.gdshader",
+	"stylized_water.gdshader",
+	"sky_atmosphere.gdshader",
+	"vfx_particles.gdshader",
+	"post_process.gdshader"
+]
+
+const FORBIDDEN_EXTENSIONS: Array[String] = [".gd", ".cs", ".pck", ".so", ".dll", ".exe", ".sh", ".dylib"]
+const FORBIDDEN_GLSL_TOKENS: Array[String] = ["shader_type compute", "imageStore", "shared "]
+
+var _active_shaders: Dictionary[String, Shader] = {}
+var _active_pack_name: String = ""
+
+func on_subsystem_init() -> void:
+	if not DirAccess.dir_exists_absolute(PACKS_DIR):
+		DirAccess.make_dir_recursive_absolute(PACKS_DIR)
+	_restore_saved_pack()
+
+func scan_available_packs() -> Array[Dictionary]:
+	var results: Array[Dictionary] = []
+	var dir: DirAccess = DirAccess.open(PACKS_DIR)
+	if dir == null:
+		return results
+	dir.list_dir_begin()
+	var entry_name: String = dir.get_next()
+	while not entry_name.is_empty():
+		if not dir.current_is_dir() and entry_name.ends_with(".zip"):
+			var inspect: Dictionary = _inspect_zip_pack(PACKS_DIR + entry_name)
+			inspect["file_name"] = entry_name
+			results.append(inspect)
+		entry_name = dir.get_next()
+	dir.list_dir_end()
+	return results
+
+func apply_pack(zip_file_name: String) -> bool:
+	var full_path: String = PACKS_DIR + zip_file_name
+	var report: Dictionary = _inspect_zip_pack(full_path)
+	if not bool(report.get("valid", false)):
+		return false
+
+	var zip: ZIPReader = ZIPReader.new()
+	if zip.open(full_path) != OK:
+		return false
+
+	var compiled: Dictionary[String, Shader] = {}
+	for slot: String in WHITELIST_SLOTS:
+		var candidate_path: String = "shaders/" + slot
+		if zip.file_exists(candidate_path):
+			var code: String = zip.read_file(candidate_path).get_string_from_utf8()
+			if _contains_forbidden_glsl(code):
+				zip.close()
+				return false
+			var sh: Shader = Shader.new()
+			sh.code = code
+			compiled[slot] = sh
+	zip.close()
+
+	_active_shaders = compiled
+	_active_pack_name = zip_file_name
+	_save_active_pack_name(zip_file_name)
+	return true
+
+func clear_pack() -> void:
+	_active_shaders.clear()
+	_active_pack_name = ""
+	_save_active_pack_name("")
+
+func get_override_shader(slot_name: String) -> Shader:
+	return _active_shaders.get(slot_name, null)
+
+func _inspect_zip_pack(full_path: String) -> Dictionary:
+	var zip: ZIPReader = ZIPReader.new()
+	if zip.open(full_path) != OK:
+		return {"valid": false, "error": "Cannot open archive"}
+	var files: PackedStringArray = zip.get_files()
+	if not files.has("pack.json"):
+		zip.close()
+		return {"valid": false, "error": "Missing pack.json"}
+
+	for fpath: String in files:
+		var lower: String = fpath.to_lower()
+		for bad_ext: String in FORBIDDEN_EXTENSIONS:
+			if lower.ends_with(bad_ext):
+				zip.close()
+				return {"valid": false, "error": "Forbidden file: " + fpath}
+
+	var meta_raw: Variant = JSON.parse_string(zip.read_file("pack.json").get_string_from_utf8())
+	zip.close()
+	if not (meta_raw is Dictionary):
+		return {"valid": false, "error": "Invalid pack.json"}
+	return {
+		"valid": true,
+		"name": str(meta_raw.get("name", "Unnamed Pack")),
+		"author": str(meta_raw.get("author", "Unknown")),
+		"version": str(meta_raw.get("version", "1.0"))
+	}
+
+func _contains_forbidden_glsl(code: String) -> bool:
+	for tok: String in FORBIDDEN_GLSL_TOKENS:
+		if code.find(tok) != -1:
+			return true
+	return false
+
+func _save_active_pack_name(pack_name: String) -> void:
+	var sec: SecuritySubsystem = GameEngine.get_subsystem(SecuritySubsystem) as SecuritySubsystem
+	if sec == null:
+		return
+	var sealed: PackedByteArray = sec.encrypt_and_sign(pack_name.to_utf8_buffer(), ENC_DOMAIN)
+	if not sealed.is_empty():
+		SecuritySubsystem.write_atomic_bytes(ACTIVE_CFG_PATH, sealed)
+
+func _restore_saved_pack() -> void:
+	if not FileAccess.file_exists(ACTIVE_CFG_PATH):
+		return
+	var sec: SecuritySubsystem = GameEngine.get_subsystem(SecuritySubsystem) as SecuritySubsystem
+	if sec == null:
+		return
+	var plain: PackedByteArray = sec.verify_and_decrypt(FileAccess.get_file_as_bytes(ACTIVE_CFG_PATH), ENC_DOMAIN)
+	var saved_name: String = plain.get_string_from_utf8().strip_edges()
+	if not saved_name.is_empty():
+		if not apply_pack(saved_name):
+			clear_pack()
+```
 
 
 ================================================================================
@@ -1943,6 +2322,92 @@ func _remove_if_exists(path: String) -> void:
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(path)
 ```
+
+
+================================================================================
+# Engine 14: Android & iOS Production Export, Signing & Hotfix Packaging
+
+**Document ID:** `ENG-14`  
+**Module Path:** `res://export_presets.cfg`  
+**Dependencies:** `STD-01`, `STD-06`, `ENG-08`, `ENG-13`
+
+---
+
+## 1. Cấu Hình Export Android (`Google Play .aab` & `.apk`)
+
+* **Kiến trúc CPU:** Chỉ bật `arm64-v8a` (64-bit chuẩn Google Play; tắt `x86`/`x86_64` khi phát hành để giảm 50% dung lượng bộ cài).
+* **Renderer & Texture:** `gl_compatibility`, bật `ETC2/ASTC` texture compression (`vram_compression/import_etc2_astc = true`).
+* **Gradle Build & SDK:** `use_gradle_build = true`, `min_sdk = 24` (Android 7.0), `target_sdk = 35`.
+* **Quyền Android Tối Thiểu (Principle of Least Privilege):**
+  * Chỉ giữ `INTERNET` và `ACCESS_NETWORK_STATE` (cho `LiveOpsSubsystem` tải `.pck` từ Cloudflare/GitHub Pages).
+  * Cấm xin quyền `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `ACCESS_FINE_LOCATION` hay `RECORD_AUDIO` — mọi dữ liệu lưu trữ nằm trong sandbox `user://` riêng tư của ứng dụng.
+* **Ký Ứng Dụng (Release Signing):**
+  * Tạo keystore bằng `keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000`.
+  * Không commit `release.jks` hay mật khẩu lên Git; truyền qua biến môi trường CI (`GODOT_ANDROID_KEYSTORE_RELEASE_PATH`, `GODOT_ANDROID_KEYSTORE_RELEASE_USER`, `GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD`).
+
+---
+
+## 2. Cấu Hình Export iOS (`IPA / Xcode`)
+
+* **Orientation:** Landscape Left + Landscape Right (`orientation = 6`).
+* **Info.plist Privacy Keys:** Khai báo `NSMotionUsageDescription` giải thích sử dụng cảm biến con quay hồi chuyển (`Gyroscope`) cho tính năng điều khiển bay 3D.
+* **Capabilities:** Không bật iCloud Drive backup trực tiếp cho thư mục `keystore/` (`device_seal.bin`), giữ khóa gắn với thiết bị hiện tại.
+
+---
+
+## 3. Quy Trình Đóng Gói Bản Vá Nóng (`active_patch.pck`)
+
+1. Đặt chỉ những tài nguyên/JSON/script thay đổi vào thư mục staging đúng đường dẫn `res://...`.
+2. Đóng gói bằng Godot CLI:
+   ```bash
+   godot --headless --export-pack "Android" patch_v1.pck
+   ```
+3. Tính mã SHA-256 trên máy build:
+   ```bash
+   sha256sum patch_v1.pck
+   ```
+4. Cập nhật `version.json` trên Cloudflare Pages & GitHub Pages với `patch_version`, `patch_url`, `patch_sha256` và `patch_size_bytes`.
+
+
+================================================================================
+# Engine 15: Automated QA, Headless Compilation Gate & Mobile Profiling
+
+**Document ID:** `ENG-15`  
+**Module Path:** `res://tests/`  
+**Dependencies:** `STD-01`, `ENG-07`, `ENG-08`, `ENG-09`, `GDD-01`
+
+---
+
+## 1. Cổng Kiểm Định Tự Động Trước Khi Merge Code (CI Verification Gate)
+
+Mọi thay đổi mã nguồn `.gd` hoặc dữ liệu `.json` phải vượt qua 4 bước kiểm tra tự động sau ở chế độ headless:
+
+1. **Kiểm tra Biên Dịch GDScript 2.0 (0 Errors / 0 Warnings):**
+   ```bash
+   godot --headless --path . --quit --check-only
+   ```
+2. **Kiểm định Toàn Vẹn Dữ Liệu (`CatalogValidator`):**
+   * Xác minh 100% `apply_status_id`, `vfx_id`, `sfx_id`, `species` tồn tại và không có vòng lặp `next_combo_id`.
+3. **Bộ Unit Test Bảo Mật & Lưu Trữ (`tests/test_security_and_storage.gd`):**
+   * **Test 1 (Encrypt-then-MAC Roundtrip):** Mã hóa `PackedByteArray` qua `SecuritySubsystem.encrypt_and_sign()`, giải mã và kiểm tra khớp bit 100%.
+   * **Test 2 (Tamper Rejection):** Đảo 1 bit bất kỳ trong phần ciphertext hoặc header của blob `SecureEnvelope` -> bắt buộc trả về mảng rỗng và phát `security_tamper_detected`.
+   * **Test 3 (WAL Crash Replay & Backup Fallback):** Ghi 10 bản ghi vào `WalStorage`, mô phỏng hỏng file `.sst.enc` chính -> xác nhận `WalStorage.open()` khôi phục thành công từ `*_backup.sst.enc` + replay toàn bộ 10 bản ghi WAL.
+   * **Test 4 (Concurrent Compaction Shutdown):** Gọi `compact_to_sstable_async()` ngay trước `close()` -> xác nhận `WorkerThreadPool.wait_for_task_completion()` hoàn tất không lỗi.
+4. **Bộ Kiểm Tra Không Rò Rỉ Pool & Culling (`tests/test_culling_and_pools.gd`):**
+   * Acquire và Release 25 `CombatActor` liên tục qua `ActorPool` -> xác nhận `_buckets` trong `SpatialCullingSubsystem` trở về `0` phần tử sau khi thu hồi và chuyển vùng.
+
+---
+
+## 2. Danh Mục Kiểm Tra Thực Tế Trên Thiết Bị Thật (Android 3GB–4GB RAM & iOS)
+
+| Hạng Mục Kiểm Tra | Tiêu Chuẩn Đạt |
+| :--- | :--- |
+| **Thời gian Boot (`BootView`)** | `< 4.0s` trên máy tầm trung (kể cả timeout CDN Offline `< 5ms`) |
+| **RAM Cao Điểm Khi Giao Tranh** | `<= 320 MB` tổng RSS (`MemorySubsystem.get_static_memory_mb()` ổn định) |
+| **Draw Calls Trên Màn Hình Đông Quái** | `<= 120` Draw Calls trên `gl_compatibility` |
+| **Chuyển Vùng (`WorldState`)** | 0 lỗi, 0 tăng trưởng RAM sau 10 lần chuyển vùng qua lại |
+| **Ẩn/Mở Lại App (Pause/Resume)** | Quay lại khung hình cũ tức thì (`0ms`), âm thanh khớp Bus Config |
+| **Thoát An Toàn (`ShutdownView`)** | Ghi toàn bộ SSTable mã hóa trong `< 1.0s`, mở lại đúng tiến trình |
 
 
 ================================================================================
