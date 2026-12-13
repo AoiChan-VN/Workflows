@@ -22,7 +22,7 @@ jobs:
           echo "# MASTER CONTEXT (TDD + GDD)" > docs/AOI_CONTEXT.md
           echo "Generated automatically from docs/engine/ and docs/gameplay/. Do not edit directly." >> docs/AOI_CONTEXT.md
           echo "" >> docs/AOI_CONTEXT.md
-          for f in docs/00*.md docs/engine/*.md docs/gameplay/*.md; do
+          for f in docs/00*.md docs/engine/*.md docs/gameplay/*.md docs/standards/*.md; do
             echo "================================================================================" >> docs/AOI_CONTEXT.md
             cat "$f" >> docs/AOI_CONTEXT.md
             echo "" >> docs/AOI_CONTEXT.md
