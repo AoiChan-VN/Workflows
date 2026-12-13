@@ -4559,3 +4559,223 @@ func unseal_payload(sealed_blob: PackedByteArray) -> PackedByteArray:
 ```
 
 
+================================================================================
+# Standards 05: Complete JSON Data Schemas & Localization Templates
+
+**Document ID:** `STD-05`  
+**Module Path:** `res://data/schemas/`, `res://data/locales/`  
+**Dependencies:** `STD-02`, `GDD-01`, `GDD-02`
+
+---
+
+## 1. Quy Định Kiểu Dữ Liệu Chung Cho 8 Tệp JSON (`res://data/schemas/`)
+
+Mọi khóa gốc trong Object JSON phải là `snake_case` khớp `StringName`. Tuyệt đối không đặt khoảng trắng hoặc chữ hoa trong ID.
+
+### 1.1. `items.json`
+```json
+{
+  "item_sword_azure": {
+    "slot": "MAIN_WEAPON",
+    "rarity": 3,
+    "stackable": false,
+    "hp": 0.0,
+    "stamina": 10.0,
+    "atk": 42.0,
+    "def": 0.0,
+    "crit_rate": 0.06,
+    "crit_mult": 0.15,
+    "move_speed_bonus": 0.0,
+    "mesh_path": "res://assets/items/sword_azure.glb",
+    "lore_id": "sword_azure"
+  },
+  "item_gold_pouch": {
+    "slot": "CONSUMABLE",
+    "rarity": 1,
+    "stackable": true,
+    "gold_value": 25
+  }
+}
+```
+
+### 1.2. `skills.json` (Combat + Mobility Skills)
+```json
+{
+  "atk_01": {
+    "category": "MELEE",
+    "next_combo_id": "atk_02",
+    "startup_sec": 0.12,
+    "active_sec": 0.10,
+    "recovery_sec": 0.24,
+    "damage_mult": 1.0,
+    "stamina_cost": 0.0,
+    "cooldown_sec": 0.0,
+    "invulnerability_sec": 0.0,
+    "vfx_id": "vfx_slash_01",
+    "sfx_id": "sfx_swing_01",
+    "apply_status_id": ""
+  },
+  "skill_dash": {
+    "category": "MOBILITY",
+    "next_combo_id": "",
+    "startup_sec": 0.0,
+    "active_sec": 0.22,
+    "recovery_sec": 0.10,
+    "dash_speed": 15.0,
+    "stamina_cost": 18.0,
+    "cooldown_sec": 1.2,
+    "invulnerability_sec": 0.14,
+    "vfx_id": "vfx_dash_dust",
+    "sfx_id": "sfx_dash"
+  }
+}
+```
+
+### 1.3. `species.json`
+```json
+{
+  "BEAST": { "domain": "TERRESTRIAL", "can_fly": false, "hover_offset": 0.0 },
+  "HUMANOID": { "domain": "TERRESTRIAL", "can_fly": false, "hover_offset": 0.0 },
+  "AVIAN": { "domain": "AERIAL", "can_fly": true, "preferred_altitude": 12.0 },
+  "AQUATIC": { "domain": "AMPHIBIOUS", "can_fly": false, "swim_speed_mult": 1.15 },
+  "WRAITH": { "domain": "ETHEREAL", "can_fly": false, "hover_offset": 0.8 }
+}
+```
+
+### 1.4. `actors.json`, `mounts.json`, `companions.json`, `status_effects.json`
+```json
+// actors.json
+{
+  "mob_wolf": {
+    "species": "BEAST",
+    "is_boss": false,
+    "max_hp": 140,
+    "atk": 18.0,
+    "def": 8.0,
+    "detect_radius": 14.0,
+    "leash_radius": 24.0,
+    "loot_table": ["item_gold_pouch"]
+  }
+}
+```
+```json
+// mounts.json
+{
+  "mount_azure_sword": {
+    "mount_type": "SWORD_MOUNT",
+    "mount_scale": 1.45,
+    "socket_name": "FootMountSocket",
+    "base_speed": 18.0,
+    "boost_mult": 1.85,
+    "camera_fov": 68.0
+  }
+}
+```
+```json
+// companions.json
+{
+  "pet_fox": {
+    "tier": "TIER_PET",
+    "can_fly": false,
+    "loot_magnet_radius": 10.0,
+    "passive_atk_pct": 0.05
+  },
+  "beast_roc": {
+    "tier": "TIER_SPIRIT_BEAST",
+    "can_fly": true,
+    "loot_magnet_radius": 10.0,
+    "passive_atk_pct": 0.12
+  }
+}
+```
+```json
+// status_effects.json
+{
+  "status_stun": { "duration_sec": 2.0, "dot_damage_per_sec": 0, "vfx_id": "vfx_stun_stars" },
+  "status_freeze": { "duration_sec": 2.5, "dot_damage_per_sec": 0, "vfx_id": "" },
+  "status_burn": { "duration_sec": 4.0, "dot_damage_per_sec": 12, "vfx_id": "vfx_burn_flame" },
+  "status_armor_break": { "duration_sec": 5.0, "def_reduction_pct": 0.25, "vfx_id": "" }
+}
+```
+
+---
+
+## 2. Mẫu Localization 2 Tầng (`strings/ui_hud.po` & `lore/*.bbcode`)
+
+```po
+# res://data/locales/vi/strings/ui_hud.po
+msgid ""
+msgstr ""
+"Language: vi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "UI_SETTINGS_TITLE"
+msgstr "Cài Đặt Hệ Thống"
+
+msgid "LORE_NOT_FOUND"
+msgstr "Chưa có ghi chép cho vật phẩm này."
+```
+
+```bbcode
+# res://data/locales/vi/lore/items/sword_azure.bbcode
+[b]Thanh Vân Kiếm[/b]
+[color=#7dd3fc]Phẩm chất: Linh Bảo[/color]
+Rèn từ huyền thiết đỉnh núi tuyết, hỗ trợ ngự kiếm phi hành trên không trung.
+```
+
+
+================================================================================
+# Standards 06: Asset Pipeline, GLES3 Import Budgets & Skeleton Socket Contracts
+
+**Document ID:** `STD-06`  
+**Module Path:** `res://assets/`  
+**Dependencies:** `STD-01`, `STD-02`, `ENG-05`, `ENG-10`
+
+---
+
+## 1. Ngân Sách Đa Giác & Xương Cho `gl_compatibility` (Mobile 3GB–4GB RAM)
+
+Để đảm bảo Draw Calls < `120` và tổng RAM dưới `320MB`, toàn bộ mô hình 3D (`.glb`) khi đưa vào `res://assets/` bắt buộc tuân thủ bảng giới hạn sau:
+
+| Loại Tài Nguyên | Tam Giác Tối Đa (LOD0) | Tam Giác LOD1 (`> 35m`) | Số Xương Tối Đa (`Skeleton3D`) |
+| :--- | :--- | :--- | :--- |
+| **Player Character** | `14,000` tris | `—` (luôn gần Camera) | `<= 48` bones (tối ưu skinning GLES3) |
+| **Boss** | `16,000` tris | `6,000` tris | `<= 48` bones |
+| **Quái Thường (`CombatActor`)** | `4,500` tris | `1,800` tris | `<= 28` bones |
+| **Thú Cưng / Linh Sủng** | `3,500` tris | `1,200` tris | `<= 24` bones |
+| **VAT Swarm Unit (`SwarmMultiMesh`)** | `350` tris | `120` tris | `0` bones (dùng Vertex Animation Texture) |
+| **Cây / Đá / Đạo Cụ Tĩnh** | `1,200` tris | `300` tris | `0` bones (`visibility_range_end` bật sẵn) |
+
+---
+
+## 2. Quy Tắc Texture Packing (ORM), Nén ETC2/ASTC & Audio
+
+1. **Nén VRAM Bắt Buộc:** Bật `compress/mode = 2` (**VRAM Compressed — ETC2/ASTC**) cho 100% Texture 3D; tuyệt đối không để Uncompressed (`compress/mode = 0`) hoặc Lossless trên mô hình 3D.
+2. **Gộp Kênh ORM:** Gom `Ambient Occlusion (R)` + `Roughness (G)` + `Metallic (B)` vào duy nhất 1 ảnh để giảm 66% dung lượng VRAM và giữ mỗi vật liệu tối đa `<= 3` Texture Samplers trên `gl_compatibility`.
+3. **Độ Phân Giải Tối Đa:**
+   * Player / Boss Albedo: `1024 x 1024` (tối đa `2048 x 2048` chỉ cho Boss chính).
+   * Quái thường / Trang bị / Cỏ cây: `512 x 512` (cỏ bụi `256 x 256` atlas).
+   * Bỏ Mipmaps cho UI Texture (`2D`), giữ Mipmaps cho toàn bộ Texture 3D.
+4. **Audio Compression (`res://assets/audio/`):**
+   * Nhạc nền (`BGM`, dài > 10s): `.ogg` Vorbis, `96–128 kbps`, bật `loop = true`.
+   * Hiệu ứng (`SFX` ngắn < 3s): `.wav` PCM 16-bit `22050 Hz` hoặc `.ogg` cho Voice dài, Mono cho âm thanh 3D (`AudioStreamPlayer3D` chỉ hỗ trợ chuẩn không gian hóa tốt nhất trên kênh Mono).
+
+---
+
+## 3. Hợp Đồng Tên Socket Trên Skeleton3D (`BoneAttachment3D`)
+
+Mọi tệp `.glb` nhân vật, thú cưỡi và quái vật phải đặt chính xác các điểm neo sau để Gameplay gắn vũ khí, VFX và cưỡi thú mà không cần chỉnh code:
+
+| Tên Socket (`Node3D` / `Marker3D`) | Mục Đích Sử Dụng |
+| :--- | :--- |
+| `WeaponHandSocket` | Tay phải cầm vũ khí chính |
+| `OffHandSocket` | Tay trái cầm vũ khí phụ / khiên |
+| `BackSocket` | Đeo kiếm/vũ khí sau lưng khi cất |
+| `FootMountSocket` | Neo phi kiếm / pháp khí dưới chân khi bay |
+| `SaddleMountSocket` | Điểm ngồi trên lưng Linh sủng / Phi thuyền |
+| `CompanionFollowAnchor` | Điểm neo sau vai trái Player cho `CompanionActor` |
+| `HeadTopSocket` | Gắn VFX choáng (`STUN`) & thanh máu nổi |
+| `ChestSocket` | Gắn VFX thiêu đốt (`BURN`), trúng độc (`POISON`) |
+
+
