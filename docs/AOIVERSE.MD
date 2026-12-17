@@ -32,8 +32,6 @@
 4. Viết Static Typing (`var x: float`, `-> Result`) cho 100% hàm và biến.
 5. Cập nhật hoặc bổ sung bài test trong `tests/` cho mọi tính năng mới và chạy toàn bộ suite đạt PASS trước khi bàn giao.
 
----
-
 # TÀI LIỆU 1: `docs/01_ARCHITECTURE_AND_RULES.md`
 
 # 01. KIẾN TRÚC TỔNG THỂ & QUY CHUẨN KỸ THUẬT (ARCHITECTURE & CODING STANDARDS)
@@ -113,8 +111,6 @@ Khi một hành động cần nhiều hệ thống phối hợp (ví dụ: *Play
 4. **Hạn chế kế thừa, ưu tiên Composition:** Không viết class kế thừa sâu quá 2 cấp. Mọi thực thể trong thế giới là `Node3D`/`CharacterBody3D` lắp ghép từ các component độc lập.
 5. **Thân thiện với đa luồng & I/O:** Tuyệt đối không thực hiện file I/O trực tiếp trên main thread trong lúc đang chiến đấu; mọi Save phải gom cụm qua `SaveCoordinator` (debounce + single-writer lock).
 ```
-
----
 
 # TÀI LIỆU 2: `docs/02_PROJECT_STRUCTURE.md`
 
@@ -282,8 +278,6 @@ aoiverse/
 | `tools/` | `.gd`, `.tscn` | Mọi tầng (chỉ dùng dev) | Xuất hiện trong đường dẫn chạy chính thức của người chơi ở bản Release |
 ```
 
----
-
 # TÀI LIỆU 3: `docs/03_DATA_DRIVEN_AND_BALANCING.md`
 
 # 03. KIẾN TRÚC 100% DATA-DRIVEN & CÂN BẰNG GAME KHÔNG ĐỤNG CODE
@@ -377,8 +371,6 @@ Khi `DataStore` nạp `data/master_manifest.json`, `DataValidator` bắt buộc 
 5. **Read-Only Lock:** Sau khi nạp thành công, `DataStore` đóng băng dữ liệu bằng `make_read_only()` (hoặc chỉ trả bản sao bảo vệ) để ngăn code gameplay vô tình làm biến chất dữ liệu gốc trong runtime.
 ```
 
----
-
 # TÀI LIỆU 4: `docs/04_ART_AND_ASSET_PIPELINE.md`
 
 # 04. QUY TRÌNH ART ASSETS, TỐI ƯU MOBILE & CHỐNG TRÙNG LẶP (DRY ASSETS)
@@ -417,8 +409,6 @@ Khi `DataStore` nạp `data/master_manifest.json`, `DataValidator` bắt buộc 
 4. **Ràng buộc Kịch bản Animation & Sockets:**
    - Mọi vũ khí/hiệu ứng gắn tay phải bám vào `BoneAttachment3D` đặt tên chuẩn: `socket_weapon_r`, `socket_weapon_l`, `socket_chest`, `socket_feet`.
    - **Cấm gắn code tính sát thương vào AnimationPlayer Call Method Track.** Thời gian bật/tắt Hitbox được điều khiển dữ liệu từ `windows_sec` trong `skills.json` nhằm cân bằng tốc độ đánh không cần nhờ Artist sửa từng frame animation.
-
----
 
 # TÀI LIỆU 5: `docs/05_CORE_CONTRACTS_AND_SAVE_SPEC.md`
 
@@ -474,17 +464,12 @@ Mỗi module có dữ liệu lưu trữ (`player`, `cultivation`, `inventory`, `
 - `AppLifecycle` lắng nghe toàn bộ tín hiệu hệ thống (`NOTIFICATION_APPLICATION_PAUSED`, `NOTIFICATION_APPLICATION_FOCUS_OUT`, `NOTIFICATION_WM_CLOSE_REQUEST`, `NOTIFICATION_OS_MEMORY_WARNING`).
 - Khi app bị đẩy xuống nền trên Android/iOS → tự động kích hoạt `SaveCoordinator.request_save("app_paused")` trước khi OS đóng băng tiến trình.
 - Khi nhận `MEMORY_WARNING` → phát tín hiệu cho `WorldModule` & `VfxModule` hạ tầm cache / xả object pool dư thừa.
-```
-
----
 
 # TÀI LIỆU 6: `docs/06_ROADMAP_AND_ACCEPTANCE_GATES.md`
 
 # 06. LỘ TRÌNH PHÁT TRIỂN THEO PHASE, NHIỆM VỤ & TIÊU CHÍ NGHIỆM THU (DEFINITION OF DONE)
 
 Mỗi Phase chỉ được coi là hoàn thành khi đạt **100% Tiêu chí Nghiệm thu (Acceptance Gate)** và **Automated Test Suite** của Phase đó PASS hoàn toàn. CẤM nhảy sang Phase sau khi Phase trước còn nợ kỹ thuật.
-
----
 
 ## PHASE 0 — KHỞI TẠO REPO & NỀN TẢNG DỰ ÁN
 - **Nhiệm vụ:**
@@ -493,8 +478,6 @@ Mỗi Phase chỉ được coi là hoàn thành khi đạt **100% Tiêu chí Ngh
   - Cấu hình `.gitattributes` (Git LFS cho `.glb`, `.png`, `.ogg`, `.wav`, `.ttf`).
   - Thiết lập `project.godot`: Strict GDScript typing, Physics = Jolt, Renderer = Mobile (+ GL Compatibility fallback), 1 Autoload duy nhất `App`, Main Scene = `bootstrap/boot.tscn`.
 - **Nghiệm thu (Gate P0):** Project mở sạch trên Godot 4.8-stable với 0 Warning/0 Error; cấu trúc thư mục khớp 100% bản vẽ.
-
----
 
 ## PHASE 1 — CORE ENGINE FOUNDATION & PLATFORM LAYER
 - **Nhiệm vụ:**
@@ -505,8 +488,6 @@ Mỗi Phase chỉ được coi là hoàn thành khi đạt **100% Tiêu chí Ngh
   - Viết & chạy PASS `tests/p1_core_suite.gd` (Logger rotation, Settings tiering, Result pattern, FSM transitions, ObjectPool rent/return).
   - Kiểm tra trên màn hình dọc/ngang giả lập Notch mobile không bị lẹm SafeArea.
 
----
-
 ## PHASE 2 — DATA PIPELINE, ASSET RESOLVER & PERSISTENCE PIPELINE
 - **Nhiệm vụ:**
   - Xây dựng `DataStore` + `DataValidator` đọc `data/master_manifest.json` và freeze dữ liệu read-only.
@@ -515,8 +496,6 @@ Mỗi Phase chỉ được coi là hoàn thành khi đạt **100% Tiêu chí Ngh
   - Xây dựng `WorldSession` (chỉ quản lý `PersistentObject` registry) + `GameFlow` (`BOOT -> MENU -> LOADING -> IN_GAME`) + `ui/screens/main_menu/`.
 - **Nghiệm thu (Gate P2):**
   - Viết & chạy PASS `tests/p2_persistence_data_suite.gd`: Fail-fast khi JSON sai schema hoặc thiếu ID tham chiếu; Save/Load vẹn toàn SHA-256; test giả lập hỏng file chính → tự recover từ backup; test hỏng cả chính + backup → báo lỗi an toàn không ghi đè; test migration `v1 -> v2`.
-
----
 
 ## PHASE 3 — STATS, PLAYER & DATA-DRIVEN COMBAT CORE
 - **Nhiệm vụ:**
@@ -527,16 +506,12 @@ Mỗi Phase chỉ được coi là hoàn thành khi đạt **100% Tiêu chí Ngh
 - **Nghiệm thu (Gate P3):**
   - Viết & chạy PASS `tests/p3_combat_balance_suite.gd`: Kiểm chứng công thức giáp/crit thay đổi ngay khi sửa JSON mà **0 sửa code**; kiểm chứng i-frame né đòn và Input Buffer hoạt động chuẩn; kiểm chứng không có import chéo giữa `player` và `combat` ngoài contracts.
 
----
-
 ## PHASE 4 — AI DIRECTOR, ENEMIES, AUDIO & VFX POOLING
 - **Nhiệm vụ:**
   - Xây dựng `modules/ai/`: `AIDirector` (giới hạn token tấn công đồng thời để tránh nghẽn CPU/giật khung hình trên mobile), `PerceptionComponent`, `EnemyFSM` (Patrol, Chase, Attack, Stagger, Dead) đọc 100% từ `enemies.json`.
   - Xây dựng `modules/audio/` và `modules/vfx/` dùng `ObjectPool` + `AssetResolver`, chỉ nghe `GameplayEventBus` (`HitLandedEvent`, `EntityDefeatedEvent`).
 - **Nghiệm thu (Gate P4):**
   - Spawn 20 quái trong scene test trên cấu hình Low/Mobile giữ ổn định FPS mục tiêu, 0 allocation leak từ VFX/SFX pool, AI dùng chung `StatBlock` và `DamagePipeline` với Player (DRY 100%).
-
----
 
 ## PHASE 5 — CULTIVATION, INVENTORY, LOOT & QUEST SYSTEMS
 - **Nhiệm vụ:**
@@ -547,16 +522,12 @@ Mỗi Phase chỉ được coi là hoàn thành khi đạt **100% Tiêu chí Ngh
 - **Nghiệm thu (Gate P5):**
   - Test End-to-End: Đánh quái → rơi vật phẩm vào túi → hoàn thành nhiệm vụ → đủ linh khí đột phá cảnh giới → Save game → thoát hẳn mở lại → 100% trạng thái và chỉ số tái lập chính xác.
 
----
-
 ## PHASE 6 — WORLD PARTITIONING, STREAMING & MOBILE OPTIMIZATION
 - **Nhiệm vụ:**
   - Xây dựng `modules/world/`: Grid Partitioning (`CellCoordinate`), Async Streaming vùng bản đồ quanh Player (`world_manifest.json`), LOD/Proxy cho vùng xa.
   - Profile CPU, GPU, Draw Calls, Memory Peak trên thiết bị Android thật (hoặc giả lập cấu hình thấp 3–4 GB RAM).
 - **Nghiệm thu (Gate P6):**
   - Di chuyển liên tục qua 4+ region liền kề không bị đứng hình (stutter > 16ms) khi nạp/xả cell; bộ nhớ RAM giữ dưới ngưỡng giới hạn cho máy 3–4 GB.
-
----
 
 ## PHASE 7 — POLISH, SECURITY & RELEASE HARDENING
 - **Nhiệm vụ:**
@@ -565,14 +536,4 @@ Mỗi Phase chỉ được coi là hoàn thành khi đạt **100% Tiêu chí Ngh
   - Kiểm thử Export & Smoke Test thực tế trên từng nền tảng: Android (`.aab` API 36 + SafeArea), iOS (PrivacyInfo), PC.
 - **Nghiệm thu (Gate P7):**
   - Toàn bộ Automated Suites (P1 → P6) PASS 100%, zero memory leak, zero console error trong Release build thực tế.
-```
-
----
-
-## Hướng dẫn Cách Bạn Dùng Bộ Tài Liệu Này Ngay Lập Tức
-
-1. Tạo một thư mục dự án mới sạch hoàn toàn (ví dụ `aoiverse_v2/`).
-2. Lưu `AGENTS.md` ở ngoài cùng và lưu 6 file `01_` đến `06_` vào `docs/`.
-3. Khi giao việc cho bất kỳ AI nào (ở bất kỳ Phase nào), bạn chỉ cần ra lệnh theo mẫu chuẩn này:
-   > *"Đọc kỹ `AGENTS.md` và toàn bộ tài liệu trong `docs/`. Hiện tại dự án đang ở **Phase [X]**. Hãy thiết kế kế hoạch chi tiết và triển khai đúng **Phase [X]** tuân thủ 100% Hiến pháp kiến trúc, không hardcode cân bằng, không import chéo module, viết kèm test suite và chỉ báo hoàn thành khi pass toàn bộ Acceptance Gate của Phase [X]."*
 
