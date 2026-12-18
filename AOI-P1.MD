@@ -1,906 +1,374 @@
-# BẢN 1: `01_AOIVERSE_CONSTITUTION_AND_WORKSPACE.md`
+# TÀI LIỆU THIẾT KẾ GỐC — BẢN 1 (`DOC-01`)
+## DỰ ÁN: AOIVERSE (3D Action RPG — Đề tài Tu Tiên / Kiếm Hiệp)
+### Chủ đề: Hiến pháp Kiến trúc, Chuẩn Đặt tên Không Mơ hồ & Cây Thư mục Toàn phần
 
-> **CHỈ THỊ DÀNH CHO MỌI AI AGENT:**
-> Đây là **Tài liệu Gốc #1/4** của dự án **AOIVERSE**. Mọi thao tác tạo thư mục, đặt tên file, cấu hình Engine, hoặc viết code/dữ liệu ở các tài liệu #2, #3, #4 **BẮT BUỘC** tuân thủ tuyệt đối tài liệu này. Không tự ý đổi tên thư mục, không thêm viết tắt ngoài Từ điển Khóa cứng, không phá vỡ Ma trận Phụ thuộc DAG.
-
----
-
-## PHẦN A — TỔNG QUAN KỸ THUẬT & MỤC TIÊU NỀN TẢNG
-
-| Hạng mục | Đặc tả Khóa cứng |
-| :--- | :--- |
-| **Tên dự án / Codebase Root** | `aoiverse` (`res://`) |
-| **Thể loại & Quy mô** | 3D Action RPG Tu Tiên / Kiếm Hiệp (Cross-Platform Mobile-First AAA) |
-| **Engine & Physics** | **Godot Engine `4.8-stable`** + **Jolt Physics** (3D) + **3D Physics Interpolation = ON** |
-| **Nền tảng & Tuân thủ Store** | **Android** (Target API 36, **16 KB ELF Page Size Aligned** trước hạn 01/02/2027) [3.4.9], **iOS**, **PC (Windows/Linux)** |
-| **Renderers Hỗ trợ** | `Mobile` (Mặc định Mobile), `Forward+` (PC / Flagship High-End), `GL Compatibility` (Fallback GPU cũ) |
-| **Ngân sách Mobile Mục tiêu** | `<= 33.3 ms` (30 FPS ổn định) hoặc `<= 16.6 ms` (60 FPS trên máy đủ ngưỡng); `<= 150` Draw Calls; `<= 1.2 GB` Working RAM; `<= 150 MB` Base APK/AAB |
-| **Ngôn ngữ & Bản địa hóa** | GDScript Strict Static Typing (`4.8`), Localization `vi` (Tiếng Việt) & `en` (Tiếng Anh) |
+> **CHỈ THỊ DÀNH CHO MỌI AI AGENT ĐỌC TÀI LIỆU NÀY:**
+> 1. Bạn **BẮT BUỘC** tuân thủ 100% tên thư mục, quy tắc đặt tên, và ma trận phụ thuộc (DAG) trong tài liệu này.
+> 2. **KHÔNG ĐƯỢC TỰ Ý** tạo thêm thư mục ngoài cây thư mục tại Mục 4, **KHÔNG ĐƯỢC** viết tắt mơ hồ hoặc cắt cụt từ tiếng Anh.
+> 3. Tài liệu này chịu trách nhiệm **khởi tạo toàn bộ cấu trúc thư mục** và thiết lập luật chung. Mọi chi tiết hàm/class code nằm ở `DOC-02`; mọi dữ liệu `.json`, `.csv`, `.po`, `.tscn`, `.cfg` nằm ở `DOC-03`.
+> 4. Ngăn xếp công nghệ khóa cứng: **Godot Engine `4.8-stable`**, **Jolt Physics**, **Forward+ / Mobile / GL Compatibility** [3.1.8, 4.2.2], nền tảng đích **Android (API 36, 16 KB Page Size Aligned)**, **iOS**, **PC**, **Web** [3.4.9].
 
 ---
 
-## PHẦN B — HIẾN PHÁP KỸ THUẬT (12 ĐIỀU RĂN BẤT BIẾN — v3.1)
+## MỤC 1 — HIẾN PHÁP KIẾN TRÚC & 12 ĐIỀU RĂN NÂNG CẤP (v3.1)
 
-### Điều 1 — Kiến trúc Phân tầng Nghiêm ngặt (Strict DAG)
-Dự án chia thành **5 Tầng theo chiều phụ thuộc một chiều từ trên xuống dưới (Cấm tuyệt đối import ngược hoặc vòng lặp)**:
-* **Layer 0 (`assets/`, `data/`, `configuration/`):** Dữ liệu thuần và tài nguyên thô. **CẤM 100% tham chiếu tới bất kỳ `.gd` script nào của Layer 1–4.**
-* **Layer 1 (`foundation/`):** Tiện ích cốt lõi, `Result`, `ObjectPool`, `EventBus` (cơ chế phát/nhận generic), Interfaces dịch vụ nền tảng, `App` host. Chỉ đọc được Layer 0 (`configuration/` nếu cần lúc boot). **Cấm biết đến gameplay (`domain/`), `application/`, `user_interface/`.**
-* **Layer 2 (`domain/`):** Chia làm 2 tiểu tầng:
-  * **Layer 2K (`domain/kernel/`):** Definitions (Data DTO), Constants, Value Objects, Events DTOs, Capability/Service `@abstract` Contracts. Chỉ phụ thuộc Layer 1 & đọc Schema/DTO.
-  * **Layer 2A (`domain/systems/` lõi cơ bản):** `attributes`, `locomotion` ← `combat`, `navigation` ← `world`. Chỉ phụ thuộc Layer 1 & 2K (và đúng chiều mũi tên nội bộ 2A).
-  * **Layer 2B (`domain/systems/` tính năng độc lập):** `player`, `camera`, `artificial_intelligence`, `cultivation`, `inventory`, `economy`, `quest`, `dialogue`, `environment`, `audio`, `visual_effects`, `cinematics`. Chỉ phụ thuộc Layer 1, 2K, 2A. **TUYỆT ĐỐI CẤM module 2B này import trực tiếp module 2B khác!**
-* **Layer 3 (`application/`):** Nhạc trưởng điều phối (`session/assembly.gd`, `coordinators/`, `persistence/`, `live_operations/`, `capabilities/`, `view_models/`). Có quyền kết nối toàn bộ Layer 1, 2K, 2A, 2B.
-* **Layer 4 (`user_interface/`, `bootstrap/`):**
-  * `user_interface/`: Chỉ được import Layer 0 (`assets/fonts/`, `assets/user_interface/`), Layer 1 (`Result`, `SafeArea`), và **Layer 3 (`view_models/`, `flow.gd`, `input_router.gd`)**. **CẤM TUYỆT ĐỐI** import bất kỳ file nào trong `domain/` (kể cả `domain/kernel/events/`).
-  * `bootstrap/`: Điểm khởi động (`entry.tscn`, `entry.gd`), nối `App` và `flow.gd`.
-* **Ngoại lệ Cô lập (`tests/`, `tools/`):** Chỉ chạy ở Dev/CI, **tuyệt đối không được `preload()` hay `import` bởi Layer 1–4**. `tools/developer_overlay/` chỉ được gắn động ở Runtime khi `OS.is_debug_build() == true` và `ResourceLoader.exists(...)`.
+### Điều răn 1 — Đồ thị Phụ thuộc Một chiều (Strict DAG & Pure Dependency Injection)
+* Hệ thống phân thành 5 tầng cứng (`Layer 0` đến `Layer 4`) + nhóm `Dev/CI` (`tests/`, `tools/`). Chỉ tầng trên được gọi tầng dưới; **CẤM TUYỆT ĐỐI** phụ thuộc ngược hoặc phụ thuộc vòng.
+* **Pure Dependency Injection:** `foundation/application_host.gd` (Autoload duy nhất tên `App`) chỉ đóng vai trò **Composition Root** khởi tạo và giữ vòng đời dịch vụ gốc. **CẤM Layer 2 (`domain/`) truy cập trực tiếp singleton toàn cục `App`**. Toàn bộ `EventBus`, `Clock`, `Logger`, `DataStore`, `ObjectPool` phải được tiêm (inject) từ Layer 3 (`application/session/assembly.gd`) khi lắp ghép hệ thống.
 
-### Điều 2 — Pure Dependency Injection & Cô lập EventBus
-* `App` (`foundation/app.gd`) là **Autoload DUY NHẤT** trong toàn dự án, đóng vai trò **Composition Root & Lifecycle Host**.
-* **CẤM Layer 2 (`domain/`) gọi trực tiếp singleton `App`!** Mọi dependency dùng chung (`EventBus`, `Clock`, `Logger`, `DataStore`, `ObjectPool`, `AssetLoader`) được `application/session/assembly.gd` **tiêm (Inject)** vào các system thông qua constructor/method `configure(...)` hoặc `setup(...)`.
-* Giao tiếp ngang giữa các hệ thống Layer 2B chỉ đi qua **EventBus (`foundation/patterns/event_bus.gd`) với Payload thuộc `domain/kernel/events/`**, hoặc thông qua **Capability Contracts (`domain/kernel/interfaces/`)**, hoặc được ghép nối tại Layer 3 (`application/`).
-* Giao tiếp giữa Layer 3 (`view_models/`) và Layer 4 (`user_interface/`) chỉ đi qua **Godot `signal`** và **Read-only View Snapshot** của `view_models/`.
+### Điều răn 2 — Cô lập Hệ thống Ngang hàng & Cầu nối `World <-> Entities`
+* Các module trong `domain/systems/` chia thành **Bậc 2A** (nền tảng mô phỏng: `attributes`, `locomotion`, `combat`, `navigation`, `world`) và **Bậc 2B** (tính năng: `player`, `camera`, `artificial_intelligence`, `cultivation`, `inventory`, `economy`, `quest`, `dialogue`, `environment`, `audio`, `visual_effects`, `cinematics`).
+* **CẤM** các module trong cùng Bậc 2B tham chiếu trực tiếp lẫn nhau. Mọi giao tiếp ngang hàng đi qua `EventBus`, `@abstract` Component/Contract, hoặc được lắp ghép tại Layer 3 (`application/`).
+* **Cầu nối Stream Thế giới:** Module `world` (Bậc 2A) chỉ nạp/xả hình học tĩnh và phát sự kiện vùng. Việc sinh/hủy Quái, Nhân vật phụ, Vật phẩm tương tác khi vùng đất mở ra thuộc trách nhiệm của `application/session/population.gd` (Layer 3).
 
-### Điều 3 — Quản lý Bộ nhớ, Cache & Vòng đời Session (Teardown Gate)
-* Toàn bộ tài nguyên nạp qua `foundation/services/asset_loader.gd` có **Giới hạn Cache Cứng** (LRU theo Region Cell).
-* Khi thoát ra Main Menu hoặc nạp Save khác, `application/session/teardown.gd` phải chạy chuỗi hủy bắt buộc: Dừng Simulation → Xả/Dọn `AIDirector` & Combat → Flush Save → Thu hồi 100% `ObjectPool` → Gỡ Region đang stream → **Kiểm tra `EventBus.get_total_subscriber_count() == 0` (hoặc bằng baseline)** → Reset `Clock` & Global Shader Uniforms.
+### Điều răn 3 — 1 Autoload Duy nhất & Gắn Công cụ Debug Động
+* Toàn dự án chỉ được phép cấu hình **DUY NHẤT 1 Autoload** trong `project.godot`: `App` (`foundation/application_host.gd`).
+* `tools/developer_overlay/` **KHÔNG ĐƯỢC** `preload()` tĩnh ở bất kỳ file nào trong `bootstrap/`, `application/` hay `user_interface/`. Phải nạp động có điều kiện (`OS.is_debug_build()` và `ResourceLoader.exists(...)` + `load()`) để khi loại bỏ thư mục `tools/` lúc Export Release, ứng dụng không bị lỗi thiếu tài nguyên.
 
-### Điều 4 — Quy tắc Đặt tên Tuyệt đối (Thư mục Đầy đủ — File Viết tắt Chuẩn — Zero Lặp Cha–Con)
-* **4A — Tên Thư mục (`snake_case` Tiếng Anh ĐẦY ĐỦ):** Cấm mọi từ viết tắt ở tên thư mục (`user_interface/`, `visual_effects/`, `artificial_intelligence/`, `heads_up_display/`, `live_operations/`, `developer_overlay/`, `shared_libraries/`).
-* **4B — Tên File (`snake_case` DÙNG TỪ VIẾT TẮT CHUẨN):** Mọi file bắt buộc dùng chính xác từ viết tắt đã khóa cứng trong **Phần C (Từ điển Viết tắt)** nếu từ gốc nằm trong bảng đó.
-* **4C — Zero Lặp Gốc từ Cha–Con:** Tên file **TUYỆT ĐỐI KHÔNG** chứa từ hoặc gốc từ (kể cả dạng viết tắt) đã xuất hiện ở **thư mục cha trực tiếp** của nó (ví dụ: cấm `visual_effects/screen_fx.tscn`, phải đặt `visual_effects/camera_overlay.tscn`; cấm `user_interface/common/ui_router.gd`, phải đặt `user_interface/common/panel_stack.gd`; cấm `player/player_ctrl.gd`, phải đặt `player/ctrl.gd`).
+### Điều răn 4 — Quy tắc Đặt tên "Từ Đầy đủ — Không Viết tắt Mơ hồ — Không Lặp Cha–Con"
+* **4A. Cấm Viết tắt Mơ hồ:** Cả **Thư mục** và **Tên file** đều dùng tiếng Anh `snake_case` rõ nghĩa, đọc lên hiểu ngay vai trò. **CẤM TUYỆT ĐỐI** các viết tắt tối nghĩa, đa nghĩa hoặc cắt cụt nguyên âm (chi tiết ở Bảng Mục 2).
+* **4B. Tên file Ngắn gọn Theo Ngữ cảnh Thư mục Cha:** Vì đường dẫn thư mục cha đã biểu thị miền ngữ cảnh, tên file bên trong chỉ cần thể hiện vai trò cụ thể (1–3 từ rõ nghĩa).
+* **4C. Zero Parent–Child Repetition (Không lặp gốc từ Cha–Con):**
+  * Tên file con **KHÔNG ĐƯỢC** lặp lại từ hoặc gốc từ đã có ở thư mục cha trực tiếp.
+  * *Hợp lệ:* `domain/systems/visual_effects/camera_overlay.gd`, `domain/systems/audio/music_player.gd`, `domain/systems/attributes/modifier.gd`, `domain/kernel/events/realm_breakthrough.gd`.
+  * *Bị cấm:* `visual_effects/screen_effects.gd`, `attributes/attribute_modifier.gd`, `events/quest_event.gd`.
 
-### Điều 5 — Hợp đồng `@abstract` & Capability Component Pattern (Khắc phục Đơn kế thừa GDScript)
-* Trong Godot 4.8, GDScript chỉ hỗ trợ **đơn kế thừa** (chưa có `traits` đa kế thừa) [5.1.3]. Mọi hợp đồng kiến trúc dùng từ khóa **`@abstract`** (Godot 4.5+) [2.3.2] nhưng chia làm 2 dạng:
-  1. **Service / Strategy / State Contract (`@abstract class` kế thừa trực tiếp):** Dùng cho `CrashReporter`, `CloudStorage`, `StoreBilling`, `Analytics`, `CameraMode`, `EntityState`.
-  2. **Multi-Role Entity Capability (`@abstract class <Capability> extends Node` hoặc `RefCounted` Adapter):** Dùng cho `DamageReceiver`, `InteractTarget`, `StatSrc`, `PersistentAgent`, `Targetable`, `Poolable`, `Resettable`. Entity chính (`CharacterBody3D`, `Node3D`) **KHÔNG** `extends` chúng mà gắn chúng làm **Child Node / Attached Capability** và đăng ký vào `CapabilityRegistry` (`assembly.gd`) để tra cứu O(1). **CẤM dùng Duck Typing (`has_method()`)** trong hot-path!
+### Điều răn 5 — Hợp đồng `@abstract` & Mô hình Thành phần Năng lực (Capability Component Pattern)
+* GDScript trong Godot `4.8` **chỉ hỗ trợ đơn kế thừa** (chưa có `traits`/`interfaces` đa kế thừa) [5.1.3]. Vì vậy cấm thiết kế kiểu một `CharacterBody3D` kế thừa cùng lúc nhiều `@abstract` class.
+* Mọi hợp đồng dùng từ khóa `@abstract` (Godot 4.5+) [2.3.2] được chia làm **2 mẫu bắt buộc**:
+  1. **Service / Strategy / State (`@abstract class` đơn kế thừa trực tiếp):** Dùng cho dịch vụ nền tảng (`CrashReporter`, `CloudStorage`, `StoreBilling`, `Analytics`), trạng thái (`EntityState`), chế độ máy quay (`CameraMode`).
+  2. **Entity Capability (`@abstract class <Tên> extends Node` hoặc Adapter `RefCounted`):** Dùng cho khả năng gắn ghép nhiều vai trò lên một thực thể (`DamageReceiver`, `InteractableSensor`, `StatProvider`, `PersistenceAdapter`, `PoolHandle`). Thực thể (`Player`, `Enemy`, `Chest`) giữ các thành phần này dưới dạng node con hoặc slot đăng ký vào `CapabilityRegistry` lúc `assembly.gd` lắp ráp.
 
-### Điều 6 — Model 3D & Prefab Layer 0 Tự trị Tuyệt đối
-* Toàn bộ Prefab thực thể (`assets/actors/<tên>/prefab.tscn`), môi trường (`assets/environment/<tên>/prefab.tscn`), và hiệu ứng (`assets/visual_effects/<nhóm>/<tên>.tscn`) nằm ở **Layer 0 với 0% `.gd` script gắn trên `.tscn`**.
-* Mỗi `assets/actors/<tên>/` là **1 gói tự trị**: copy nguyên thư mục đó sang dự án trống khác phải mở và chạy được idle animation mà không vỡ dependency. Thư viện chuyển động dùng chung nằm riêng tại `assets/shared_libraries/humanoid_animations/` và được gắn/remap vào `AnimationMixer` ở runtime tại Layer 3 (`assembly.gd`), không hard-reference chéo giữa các thư mục actor.
-* **Scale Root & `Skeleton3D` Bắt buộc = `(1.0, 1.0, 1.0)`** (mọi scale phải Apply trong Blender trước khi export `.glb`) để tránh lỗi vật lý của `SpringBoneSimulator3D` [4.3.2, 5.4.1].
+### Điều răn 6 — Tầng 0 Sạch Mã Logic & Model 3D Tự trị Một Tầng
+* **Layer 0 (`assets/`) chứa 0% Gameplay Script:** Toàn bộ `.tscn` trong `assets/actors/`, `assets/environment/`, `assets/visual_effects/` và `assets/world_regions/` **KHÔNG ĐƯỢC** gắn bất kỳ `.gd` script nào của Layer 1–4.
+* **Tự trị của Actor Prefab:** Toàn bộ mô hình, chất liệu, ảnh bề mặt của mỗi thực thể nằm trong 1 thư mục độc lập `assets/actors/<tên_thực_thể>/`. Thư viện chuyển động dùng chung chuẩn `SkeletonProfileHumanoid` đặt riêng ở `assets/shared_libraries/humanoid_animations/` và được gắn tự động lúc `assembly.gd` khởi tạo; mỗi Actor vẫn chứa hoạt ảnh cơ bản nội bộ (hoặc chạy được ở trạng thái tĩnh) để copy riêng thư mục `<tên_thực_thể>/` sang dự án khác vẫn mở và dùng được ngay.
+* **Khóa Tỷ lệ Chuẩn (`Scale = (1, 1, 1)`):** Mọi file `.glb`, `prefab.tscn` và node `Skeleton3D` bắt buộc giữ nguyên tỷ lệ `(1.0, 1.0, 1.0)` nhằm đảm bảo `SpringBoneSimulator3D` hoạt động chính xác không bị nổ vật lý [4.3.9].
 
-### Điều 7 — Kiến trúc Shader & Dual-Renderer Trung thực
-* Duy trì **1 tổ hợp Shader duy nhất** dùng `#if CURRENT_RENDERER == RENDERER_FORWARD_PLUS / RENDERER_MOBILE / RENDERER_COMPATIBILITY` (Godot 4.4+) [3.2.1].
-* Mọi `.gdshaderinc` phải xử lý đồng bộ sự khác biệt của `GL Compatibility` (**OpenGL NDC Z `[-1, 1]`**, **sRGB LDR buffer không HDR**, không có `FXAA` và không có `Texture Mip-Level Streaming`) [3.1.8, 3.2.3, 3.2.6, 4.2.4].
-* Phân biệt rõ tính năng **Hardware Real**: `Real SSR`, `Volumetric Fog`, `SDFGI/SSIL` **CHỈ** mở khóa trên `Forward+` (không khả dụng trên `Mobile` renderer) [4.2.4, 4.2.8]. `Warm-up PSO` (`warmup.gd`) chạy **cho cả 3 renderer** khi tải màn chơi (không bỏ qua Vulkan/Metal kể cả khi dùng Shader Baker, vì Shader Baker không chạy khi export `--headless` và không thay thế được bước link PSO của GPU driver Mobile) [5.4.6, 6.2.2, 6.2.8].
+### Điều răn 7 — Một Tổ hợp Shader Duy nhất & Phân tách Thực tế Theo Trình Kết xuất
+* Toàn bộ shader dùng chung 1 bộ nguồn `.gdshader` / `.gdshaderinc` kết hợp tiền xử lý `CURRENT_RENDERER` (Godot 4.4+) [3.2.1].
+* **Phân tách trung thực 3 Trình kết xuất (Renderers):**
+  * **`Forward+` (PC / Console / Flagship tùy chọn khởi động lại app):** Hỗ trợ đầy đủ SSR thật, Volumetric Fog thật, SDFGI/SSIL [4.2.8].
+  * **`Mobile` (Mặc định Android / iOS):** Hỗ trợ Mip Streaming [3.1.8, 4.1.8], FXAA/MSAA, Clearcoat, Refract — **KHÔNG hỗ trợ** SSR, Volumetric Fog, SDFGI hay SSIL (sử dụng kỹ thuật giả lập tối ưu như Planar Reflection / Depth Fog / LightmapGI).
+  * **`GL Compatibility` (OpenGL / Máy cấu hình thấp / Web):** Không hỗ trợ HDR Linear buffer, dùng không gian màu sRGB và NDC Z `[-1.0, 1.0]` [3.2.4, 3.2.6], **không hỗ trợ** Texture Mip-Level Streaming [3.1.8, 4.1.8] và FXAA tích hợp. Bộ `.gdshaderinc` bắt buộc cung cấp hàm chuẩn hóa tọa độ độ sâu và không gian màu chung cho cả 3 renderer; chế độ `Compatibility` áp dụng tự động giới hạn kích thước texture nạp vào (`max_lod_bias`) để giữ vững mức RAM `<= 1.2 GB`.
+* **Warm-up Toàn diện:** `bootstrap/warmup.gd` thực hiện khởi động trước (pre-render time-sliced) các Pipeline/Material cốt lõi trên **cả 3 trình kết xuất** (kể cả `Mobile` và `Forward+`), vì Shader Baker không chạy khi build dòng lệnh `--headless` [5.4.6] và không loại bỏ hoàn toàn độ trễ biên dịch driver GPU trên máy di động như Adreno [6.2.2, 6.2.8].
 
-### Điều 8 — Cổng Kiểm định Phần cứng Trung thực (Honest Capability Gate)
-* Tại Boot, `application/capabilities/probe.gd` phân loại máy thành Tier (`ULTRA_PC`, `HIGH_MOBILE`, `MID_MOBILE`, `LOW_MOBILE`, `LEGACY_COMPAT`).
-* Trên `GL Compatibility`, vì `RenderingServer.get_rendering_device()` là `null` và `get_video_adapter_type()` trả về `DEVICE_TYPE_OTHER` [4.2.4], bắt buộc probe bổ sung qua `get_video_adapter_name()`, `OS.get_memory_info()` và whitelist GPU.
-* **Không tự ý downgrade âm thầm FPS/Visual của người chơi** (kiểm soát Swappy `swappy_mode` [5.2.1] không tự hạ 60→30 FPS ngoài ý muốn; nếu đổi Renderer giữa `Mobile` và `Forward+`, thông báo rõ cần restart app). Cảnh báo người chơi rõ ràng khi bật cài đặt vượt ngưỡng khuyến nghị của Tier.
+### Điều răn 8 — Triết lý Chất lượng & Kiểm soát Nhịp Khung hình (Swappy)
+* Tuyệt đối **KHÔNG tự ý hạ chất lượng đồ họa hay độ phân giải** trong lúc chơi. Người chơi chọn sẵn mức cấu hình phù hợp hoặc tự điều chỉnh trong Cài đặt.
+* Cấu hình `swappy_mode` sao cho driver không tự động ép hạ FPS người chơi từ 60 xuống 30 ngoài ý muốn [5.2.1]. Khi người chơi chọn giới hạn 30/40/45/60 FPS, khóa theo ước số nguyên của tần số quét màn hình (`DisplayServer.screen_get_refresh_rate()`) để đảm bảo nhịp khung hình đều [5.2.3].
 
-### Điều 9 — Kiến trúc Data-Driven & Kiểm định Schema Toàn phần
-* Mọi chỉ số chiến đấu, kỹ năng, quái vật, vật phẩm, cảnh giới, kinh tế, vùng bản đồ, quest, dialogue nằm ở `data/` (`.json`, `.po`).
-* **100% file `.json` bắt buộc có JSON Schema tương ứng** trong `data/schemas/` và phải vượt qua `tools/data_validator/cli.gd` (kiểm tra kiểu, phạm vi, ID duy nhất, tham chiếu chéo `xref`, vòng lặp Quest/Dialogue, bảng chữ cái Unicode Tiếng Việt).
-* `DataStore` không truyền raw `Variant` vào `domain/`; mọi dữ liệu đọc từ JSON phải đi qua `foundation/utilities/json_coerce.gd` để ép đúng kiểu tĩnh (`int`, `float`, `Vector3`, Typed Array) trước khi tạo `Definition`.
+### Điều răn 9 — Cổng Năng lực Phần cứng Đa Nhánh (Capability Gate)
+* Mọi thiết bị khi khởi động đều qua bước kiểm tra năng lực thực tế (`bootstrap/capabilities.gd`) trước khi mở tùy chọn cao cấp:
+  * Nhánh `Forward+` / `Mobile`: Đọc từ `RenderingServer.get_rendering_device()` và thông số GPU/VRAM.
+  * Nhánh `GL Compatibility`: Vì `get_rendering_device()` trả về `null` và `get_video_adapter_type()` luôn trả về `DEVICE_TYPE_OTHER` [4.2.4, 4.2.7], hệ thống phải dò qua tên GPU (`get_video_adapter_name()`), dung lượng RAM hệ thống (`OS.get_memory_info()`) và bảng nhận diện phần cứng để quyết định cho phép mở tùy chọn nâng cấp lên `Mobile` (sau khi khởi động lại).
 
-### Điều 10 — Strict Static Typing Tuyệt đối & Error Boundary
-* Bắt buộc `class_name`, ép kiểu tĩnh 100% tham số, biến, kiểu trả về (`-> Result`, `-> void`, v.v.).
-* Trong `project.godot`, bật **`Error` (level 2)** cho:
-  * `UNTYPED_DECLARATION`
-  * `INFERENCE_ON_VARIANT`
-  * `UNSAFE_PROPERTY_ACCESS`
-  * `UNSAFE_METHOD_ACCESS`
-  * `UNSAFE_CAST`
-  * `UNSAFE_CALL_ARGUMENT`
-  * `RETURN_VALUE_DISCARDED` *(Ép mọi caller không được bỏ quên `Result`)*
-  * `INTEGER_DIVISION`
-  * `SHADOWED_VARIABLE`
-  * `STATIC_CALLED_ON_INSTANCE`
-  * `UNUSED_PARAMETER`
-* Đặt `INFERRED_DECLARATION = 0 (Disabled)` để cho phép `var x := 10` khi vế phải đã có kiểu tĩnh xác định.
-* Toàn bộ hàm I/O, load, save, transaction, parse phải trả về `Result` (`foundation/patterns/result.gd`) — **cấm nuốt lỗi im lặng**.
+### Điều răn 10 — Định kiểu Tĩnh Tuyệt đối (Strict Static Typing) & Ép kiểu Dữ liệu JSON
+* Bật mức `Error` cho toàn bộ cảnh báo kiểu dữ liệu GDScript: `UNTYPED_DECLARATION`, `UNSAFE_PROPERTY_ACCESS`, `UNSAFE_METHOD_ACCESS`, `UNSAFE_CAST`, `UNSAFE_CALL_ARGUMENT`, `INFERENCE_ON_VARIANT`, `RETURN_VALUE_DISCARDED` *(bắt buộc mọi hàm trả về `Result` đều phải được kiểm tra)*, `INTEGER_DIVISION`, `SHADOWED_VARIABLE`, `STATIC_CALLED_ON_INSTANCE`, `UNUSED_PARAMETER`. Cho phép dùng `:=` với kiểu tường minh (`INFERRED_DECLARATION = Disabled`).
+* **Typed JSON Coercion:** Vì `JSON.parse_string()` chuyển mọi con số thành `float`, mọi dữ liệu nạp từ JSON đi qua `foundation/utilities/json_coercion.gd` để chuyển về đúng kiểu `int`, `bool`, `Vector3`, `Color` trước khi gán vào đối tượng dữ liệu (DTO).
 
-### Điều 11 — Zero-Allocation Combat, Physics Interpolation & Multi-Channel Clock
-* Trong vòng lặp nóng (Combat, Camera Anti-Clip, AI Perception, Projectiles): **CẤM** tạo `Object/Node`, **CẤM** nối chuỗi, **CẤM** `preload()`/`load()`, **CẤM** dùng `intersect_ray()`/`intersect_shape()` cấp phát `Dictionary` truyền thống — **BẮT BUỘC dùng Godot 4.8 Allocation-Free Physics Queries (`*_into`: `intersect_ray_into`, `intersect_shape_into`, `cast_motion_into`)** với Result Buffer cấp phát sẵn [6.1.5].
-* Bật **3D Physics Interpolation** để tách simulation `60 Hz` khỏi render `30/40/45/60/90/120 Hz`.
-* `Clock` (`foundation/utilities/clock.gd`) vận hành tối thiểu 3 kênh độc lập: `SimTime` (chịu Pause/TimeScale), `EntityLocalTime` (Hitstop cục bộ cho kẻ đánh & kẻ trúng), `UnscaledTime` (UI, Camera Shake, Audio BGM).
-* Mọi thực thể Pooled (kể cả `Trail3D` của Godot 4.8 [3.1.8] và `GPUParticles3D`) phải được `PoolAdapter` reset/clear sạch buffer trước khi dịch chuyển vị trí tái sử dụng.
+### Điều răn 11 — Chiến đấu Không Cấp phát Bộ nhớ, Nội suy Vật lý & Dịch Gốc Tọa độ
+* **Vật lý Không cấp phát (Godot 4.8):** Mọi truy vấn tia và vùng va chạm lặp lại mỗi khung hình (`camera/anti_clip.gd`, `artificial_intelligence/perception.gd`, `combat/hitbox.gd`, `combat/projectile_runner.gd`) **BẮT BUỘC** sử dụng API không cấp phát bộ nhớ `*_into` của Godot `4.8` (`intersect_ray_into()`, `intersect_shape_into()`, `cast_motion_into()`) với đối tượng kết quả cấp phát sẵn một lần duy nhất [3.1.8, 6.1.5].
+* **Hồ chứa Tái sử dụng (ObjectPool v2) & Làm sạch `Trail3D`:** Khi tái sử dụng hoặc thu hồi (`STEAL_OLDEST`), mọi `Trail3D` [3.1.8] phải tắt phát tia và xóa sạch bộ đệm điểm (`clear_points()`) trước khi đặt sang vị trí mới; mọi `GPUParticles3D` phải gọi `restart()`.
+* **Chống vỡ tiếng & Bão hiệu ứng:** Áp dụng cả gộp không gian (`< 0.5m`), gộp thời gian (`min_retrigger_milliseconds = 40–60ms` cho mỗi âm thanh), giới hạn số hiệu ứng sinh ra trong 1 khung hình (Per-frame Budget), và bộ giới hạn âm lượng (Limiter `-1.0 dBTP`) trên kênh Master.
+* **Nội suy Vật lý & Đồng hồ Đa kênh:** Bật `Physics Interpolation` của Godot `4.8` cho mô phỏng 60Hz và camera 90Hz/120Hz; tách Đồng hồ thành 3 kênh: `SimulationClock` (chạy game), `EntityLocalClock` (Hitstop cục bộ cho nhân vật), và `UnscaledClock` (UI, Pause, Camera Shake).
+* **Giao thức Dịch gốc Tọa độ (`world/origin_shifting.gd`):** Khi nhân vật vượt quá bán kính `512m`, dịch gốc phải đồng bộ cả `WorldRoot`, cập nhật `g_world_origin_offset` trong shader, cập nhật đường đi `NavigationAgent3D`, xóa/dịch vệt `Trail3D`, và **bắt buộc gọi `reset_physics_interpolation()`** trong cùng một tick vật lý. Lưu trữ tọa độ bắt buộc dùng `WorldPosition` (`CellCoordinates + local_offset`).
 
-### Điều 12 — Release Security, Atomic Pause Save & Store Compliance
-* **Release Filter Chính xác:** `export_presets.cfg` dùng **`exclude_filter="tools/*,tests/*"` (TUYỆT ĐỐI KHÔNG có khoảng trắng sau dấu phẩy)** + kích hoạt `script_export_mode` (compiled/binary tokens) + chạy `tools/release_auditor/` kiểm định lại `.pck`/`.aab` đầu ra đạt `0` file `tools/*`, `tests/*` và **100% `.so` đạt 16 KB ELF Page Alignment** [3.4.9].
-* **Atomic Save & Pause Flush:** Mọi ghi Save dùng Write-Temp → `flush()` → Atomic Rename + Quarantine bản hỏng. Khi nhận `NOTIFICATION_APPLICATION_PAUSED`, áp dụng **Debounce 300ms** (chống Android Vulkan bắn sự kiện 2 lần [7.4.3]) và chạy **Synchronous Emergency Flush (timeout tối đa `1500ms` cho iOS)** trước khi OS đóng băng tiến trình [7.4.8].
-* **Live-Ops Security:** Mọi `.pck` patch tải ngoài phải qua xác minh **Chữ ký số Ed25519** + **SHA-256** (`patcher.gd`). Mọi dữ liệu người dùng tuân thủ Store Privacy & In-App Account Deletion (`privacy_account.gd`).
+### Điều răn 12 — Bảo mật Release, Lưu trữ Nguyên tử & Tuân thủ Mobile 2026–2027
+* **Bộ lọc Đóng gói Chính xác:** Trong `export_presets.cfg`, ghi chuẩn **`exclude_filter="tools/*,tests/*"`** (**KHÔNG có khoảng trắng sau dấu phẩy** để tránh lọt thư mục `tests/` vào bản phát hành), kết hợp bật biên dịch bytecode cho script và chạy `tools/release_auditor/` quét kiểm chứng file `.pck` sau khi xuất.
+* **Lưu trữ An toàn khi Tạm dừng App (Pause Save Flush):** Khử nhiễu (debounce `300ms`) cho `NOTIFICATION_APPLICATION_PAUSED` (tránh lỗi Android Vulkan bắn sự kiện 2 lần liên tiếp) [7.4.3]. Nếu đang có luồng ghi nền, phải chờ tối đa `1500ms` (tránh bị iOS tắt app sau ~5 giây) [7.4.8] hoặc thực hiện ghi đồng bộ khẩn cấp với `flush()` + đổi tên nguyên tử (Atomic Rename).
+* **Bảo mật Live-Ops & Pháp lý:** Bản vá `.pck` tải qua mạng phải xác minh bằng **chữ ký số Ed25519** kết hợp mã băm SHA-256. Tích hợp **Google Play Asset Delivery** qua Native Android Plugin v2 cho gói tải theo yêu cầu (`on-demand`) [7.2.1], đảm bảo thư viện native `.so` căn lề **16 KB Page Size**, nhắm **Android API 36** [3.4.9], và có quy trình **Xóa tài khoản / Đồng ý quyền riêng tư** trong ứng dụng.
 
 ---
 
-## PHẦN C — TỪ ĐIỂN VIẾT TẮT KHÓA CỨNG (BẮT BUỘC CHO 100% TÊN FILE)
+## MỤC 2 — CHUẨN HÓA TỪ VỰNG & DANH SÁCH CẤM VIẾT TẮT MƠ HỒ
 
-> **Quy tắc:** Khi đặt tên file `.gd`, `.tscn`, `.tres`, `.gdshader`, `.json`, nếu khái niệm có mặt trong bảng dưới đây, **BẮT BUỘC** dùng đúng từ viết tắt cột bên trái. Tên **thư mục** luôn dùng cột **Từ gốc Đầy đủ** (không viết tắt). **Cấm tuyệt đối** tạo viết tắt mới ngoài bảng này.
+Mọi AI và lập trình viên phải áp dụng nghiêm ngặt bảng quy đổi tên dưới đây để loại bỏ hoàn toàn sự hiểu nhầm giữa các phiên làm việc:
 
-| Viết tắt chuẩn (Dùng cho File) | Từ gốc Đầy đủ (Dùng cho Folder / Tài liệu) | Ví dụ Áp dụng Hợp lệ | Ví dụ Cấm (Lặp Cha–Con hoặc Sai chuẩn) |
-| :--- | :--- | :--- | :--- |
-| `ai` | Artificial Intelligence *(chỉ dùng trong định danh code nếu cần, file trong `artificial_intelligence/` không cần tiền tố `ai_`)* | `artificial_intelligence/percept.gd` | `artificial_intelligence/ai_ctrl.gd` |
-| `anim` | Animation | `shared_libraries/humanoid_animations/anim_map.tres` | `hero/animation_controller.gd` |
-| `api` | Application Programming Interface | `live_operations/api_client.gd` | `live_operations/interface_client.gd` |
-| `bgm` | Background Music | `audio/bgm_ctrl.gd` | `audio/background_music_ctrl.gd` |
-| `brkthr` | Breakthrough | `cultivation/brkthr.gd`, `events/realm_brkthr.gd` | `cultivation/breakthrough.gd` |
-| `buf` | Buffer | `combat/hit_buf.gd` | `combat/hit_buffer.gd` |
-| `cam` | Camera | *(File ngoài `camera/`)* `tests/cam_rig.gd` | `camera/cam_rig.gd` *(Lặp cha–con!)* |
-| `cfg` | Configuration | `configuration/runtime/app_cfg.json` | `configuration/configuration.json` |
-| `chg` | Changed | `events/region_chg.gd`, `events/item_chg.gd` | `events/region_changed.gd` |
-| `cli` | Command-Line Interface | `tools/data_validator/cli.gd` | `tools/data_validator/command_line.gd` |
-| `coord` | Coordinator / Coordinate | `persistence/coord.gd` | `coordinators/coord.gd` *(Lặp cha–con!)* |
-| `ctrl` | Controller | `player/ctrl.gd`, `audio/sfx_ctrl.gd` | `player/controller.gd` |
-| `ctx` | Context | `combat/cast_ctx.gd` | `combat/cast_context.gd` |
-| `def` | Definition | *(File ngoài `definitions/`)* `tools/def_check.gd` | `definitions/combat_def.gd` *(Lặp cha–con!)* |
-| `dir` | Direction / Directory | `world/wind_dir.gd` | `world/wind_direction.gd` |
-| `dmg` | Damage | `combat/dmg_math.gd`, `value_objects/dmg_payload.gd` | `combat/damage_math.gd` |
-| `env` | Environment | `events/env_exposure.gd` | `environment/env_ctrl.gd` *(Lặp cha–con!)* |
-| `equip` | Equipment | `inventory/equip.gd` | `inventory/equipment.gd` |
-| `err` | Error | `constants/err_codes.gd` | `constants/error_codes.gd` |
-| `fx` | Effect / Effects | `shaders/particle_fx.gdshader` | `visual_effects/screen_fx.tscn` *(Lặp cha–con!)* |
-| `hud` | Heads-Up Display | `view_models/hud.gd` | `heads_up_display/hud.tscn` *(Lặp cha–con!)* |
-| `id` / `ids` | Identifier / Identifiers | `registries/global_ids.json` | `registries/global_identifiers.json` |
-| `impl` / `impls` | Implementation / Implementations | `services/stub_impls.gd` | `services/stub_implementations.gd` |
-| `io` | Input/Output | `services/storage_io.gd` | `services/storage_input_output.gd` |
-| `lod` | Level of Detail | `world/lod_proxy.gd` | `world/level_of_detail_proxy.gd` |
-| `mat` | Material | `hero/mat.tres` | `hero/material.tres` |
-| `mgr` | Manager | `live_operations/pack_mgr.gd` | `live_operations/pack_manager.gd` |
-| `mod` | Modifier | `value_objects/stat_mod.gd`, `attributes/mod_stack.gd` | `attributes/modifier_stack.gd` |
-| `nav` | Navigation | *(File ngoài `navigation/`)* `tests/nav_mesh.gd` | `navigation/nav_baker.gd` *(Lặp cha–con!)* |
-| `ns` | Namespace | `events/ns.gd` | `events/namespace.gd` |
-| `occl` | Occlusion | `camera/occl.gd` | `camera/occlusion.gd` |
-| `orm` | Occlusion / Roughness / Metallic | `hero/orm.png` | `hero/occlusion_roughness_metallic.png` |
-| `percept` | Perception | `artificial_intelligence/percept.gd` | `artificial_intelligence/perception.gd` |
-| `pos` | Position | `value_objects/world_pos.gd` | `value_objects/world_position.gd` |
-| `prog` | Progression | `cultivation/prog.gd`, `events/quest_prog.gd` | `cultivation/progression.gd` |
-| `proj` | Projectile | `combat/proj_runner.gd` | `combat/projectile_runner.gd` |
-| `req` | Request | `value_objects/cast_req.gd` | `value_objects/cast_request.gd` |
-| `res` | Resource / Result / Response | `patterns/res_codes.gd` | `patterns/response_codes.gd` |
-| `rng` | Random Number Generator | `utilities/rng.gd` | `utilities/random_generator.gd` |
-| `rpg` | Role-Playing Game | `tests/integration/rpg_loop.gd` | `tests/integration/role_playing_loop.gd` |
-| `sfx` | Sound Effects | `audio/sfx_ctrl.gd` | `audio/sound_effects_ctrl.gd` |
-| `sim` | Simulation | `utilities/sim_clock.gd` | `utilities/simulation_clock.gd` |
-| `src` | Source | `interfaces/stat_src.gd` | `interfaces/stat_source.gd` |
-| `svc` | Service | `services/telemetry_svc.gd` | `services/telemetry_service.gd` |
-| `tgt` | Target / Targeting | `combat/tgt_lock.gd`, `events/combat_tgt.gd` | `combat/targeting_lock.gd` |
-| `ui` | User Interface | *(File ngoài `user_interface/`)* `tools/ui_audit.gd` | `user_interface/common/ui_router.gd` *(Lặp cha–con!)* |
-| `vfx` | Visual Effects | *(File ngoài `visual_effects/`)* `services/vfx_pool.gd` | `visual_effects/vfx_spawner.gd` *(Lặp cha–con!)* |
-| `xref` | Cross-Reference | `tests/data/xref.gd` | `tests/data/cross_reference.gd` |
+### 2.1. Bảng Cấm Viết tắt Cũ & Tên Chuẩn Bắt buộc Thay thế
+| Viết tắt CẤM (Mơ hồ / Cắt cụt) | Tên Chuẩn Bắt buộc (Rõ nghĩa 100%) | Lý do cấm bản cũ |
+| :--- | :--- | :--- |
+| `mod` | `modifier` | Dễ hiểu nhầm là mod game (game modification) |
+| `brkthr` | `breakthrough` | Cắt nguyên âm gây khó đọc cho người và AI |
+| `io` / `storage_io` | `file_storage` / `save_storage` | Dễ hiểu nhầm thành hệ thống I/O cấp OS |
+| `ns` | `event_names` | Mơ hồ (dễ hiểu nhầm là nanoseconds / namespace) |
+| `prog` | `progression` / `progressed` | Mơ hồ (`program` hay `progress`?) |
+| `occl` | `occlusion` | Khó đoán nghĩa, không nhất quán |
+| `percept` | `perception` | Cắt cụt chữ không cần thiết |
+| `ctrl` | `controller` / `controls` | Dễ lẫn với phím Ctrl bàn phím |
+| `coord` | `coordinator` | Dễ hiểu nhầm là tọa độ (`coordinate`) |
+| `cfg` | `config` hoặc dùng tên miền dữ liệu | Viết tắt kỹ thuật không cần thiết |
+| `mgr` / `svc` | Dùng đúng vai trò: `pool`, `loader`, `director`, `runner`, `storage` | Tránh đặt tên chung chung không rõ trách nhiệm |
+| `src` | `source` / `provider` | Dễ hiểu nhầm thành thư mục mã nguồn `src/` |
+| `dmg` | `damage` | Viết tắt game informal |
+| `chg` | `changed` | Khó đọc |
+| `env` | `environment` | Dễ nhầm với biến môi trường `.env` |
+| `xref` | `cross_reference` | Mơ hồ ngoài ngữ cảnh C/C++ |
+| `rpg` | `gameplay` | Quá chung chung |
+| `hud` | `heads_up_display` | Tránh viết tắt nếu không nằm trong thuật ngữ cố định |
+| `sfx` / `bgm` | `sound_effects` / `music` | Tên đầy đủ giúp phân biệt rõ ràng từng hệ âm thanh |
+| `fx` / `vfx` | `visual_effects` (folder) / `overlay` (file con) | Tránh lặp cha-con và mơ hồ |
+| `orm` | `surface_masks` | Dễ hiểu nhầm là Object-Relational Mapping (CSDL) |
+| `mat` | `material` | Dễ hiểu nhầm thành tấm thảm / ma trận (`matrix`) |
+| `equip` | `equipment` | Dùng danh từ đầy đủ đồng bộ |
+| `buf` | `buffer` | Dùng danh từ đầy đủ |
+| `cli` | `command_line` | Rõ nghĩa hơn trong tên file |
+| `rng` | `random_generator` | Rõ nghĩa 100% |
+| `npc` | `non_playable_character` hoặc tên vai trò cụ thể (`elder_villager`) | Rõ ràng cho hệ thống dữ liệu & mô hình |
+
+### 2.2. Ngoại lệ Hợp lệ Duy nhất (Từ khóa Ngắn Chuẩn Quốc tế)
+Chỉ được phép giữ ngắn gọn với các định dạng file hoặc từ kỹ thuật đơn nghĩa sau:
+* Phần mở rộng chuẩn: `.gd`, `.tscn`, `.tres`, `.gdshader`, `.gdshaderinc`, `.json`, `.csv`, `.po`, `.glb`, `.png`, `.ogg`, `.wav`, `.ttf`, `.pck`, `.cfg`, `.uid`.
+* Hậu tố/thuật ngữ đơn nghĩa trong tên biến hoặc tên file khi không có nghĩa thứ hai: `id`, `json`, `lod` (Level of Detail trong `lod_proxy.gd`), `state`, `rig`, `bag`, `stack`, `wallet`, `shop`, `quest`, `pool`, `bundle`, `prefab`, `mesh`, `albedo`, `normal`, `base`, `health`, `hitbox`, `hurtbox`, `shake`, `runner`, `pipeline`, `baker`, `streamer`, `migrator`, `recovery`, `patcher`, `settings`, `loading`, `pause`, `widgets`.
 
 ---
 
-## PHẦN D — MA TRẬN PHỤ THUỘC DAG BẤT BIẾN
+## MỤC 3 — MA TRẬN PHỤ THUỘC (STRICT DAG) & MÃ MODULE
 
-```text
-[Layer 0] assets/ , data/ , configuration/
-             ▲ (Chỉ đọc dữ liệu/tài nguyên, Layer 0 CẤM 100% reference ngược lên Layer 1-4)
-             │
-[Layer 1] foundation/ (App Host, Result, ObjectPool, EventBus, Clock, Logger, StorageIO, DataStore, AssetLoader, JsonCoerce, Telemetry)
-             ▲
-             │
-[Layer 2K] domain/kernel/ (Constants, Definitions, ValueObjects, Events, @abstract Contracts)
-             ▲
-             ├─────────────────────────────────────────────┐
-[Layer 2A] domain/systems/:                              │
-           attributes/ , locomotion/                     │
-             ▲                                             │
-           combat/ , navigation/                           │
-             ▲                                             │
-           world/ (Streamer, OriginShift, LOD, CellState)  │
-             ▲                                             │
-             └──────────────┬──────────────────────────────┘
-                            │
-[Layer 2B] domain/systems/: (CẤM TUYỆT ĐỐI import ngang giữa các module 2B!)
-           player/ | camera/ | artificial_intelligence/ | cultivation/ | inventory/ |
-           economy/ | quest/ | dialogue/ | environment/ | audio/ | visual_effects/ | cinematics/
-                            ▲
-                            │ (Chỉ kết nối thông qua EventBus + DI + Capabilities)
-[Layer 3]  application/ (Session Assembly/Runner/Population/Teardown, Coordinators, Persistence, LiveOps, Capabilities, ViewModels)
-                            ▲
-                            │ (CHỈ qua Godot Signals & Read-only View Snapshots — UI CẤM chạm Layer 2!)
-[Layer 4]  user_interface/ (Screens, HeadsUpDisplay, Panels, Widgets) & bootstrap/ (Entry Scene)
-
-[Cô lập]   tests/ , tools/  ──► Bị loại bỏ 100% khỏi Build Release bằng exclude_filter="tools/*,tests/*"
-                                tools/developer_overlay/ chỉ nạp động khi OS.is_debug_build() == true
-```
+| Tầng (Layer) | Thư mục Gốc | Mã Module | Quyền Tham chiếu (Chỉ hướng xuống) | Cấm Tuyệt đối |
+| :--- | :--- | :--- | :--- | :--- |
+| **Layer 0** | `assets/`, `data/`, `configuration/` | `M-00` → `M-15` | Không phụ thuộc bất kỳ file code `.gd` nào (0% script) | Toàn bộ `.gd` ở Layer 1–4 & Dev/CI |
+| **Layer 1** | `foundation/` | `M-16` → `M-19` | Chỉ dùng Godot Engine API & Layer 0 (đường dẫn cấu hình) | Layer 2, Layer 3, Layer 4, `tools/`, `tests/` |
+| **Layer 2K** | `domain/kernel/` | `M-20` → `M-23` | Layer 1 (`foundation/`) | `domain/systems/`, Layer 3, Layer 4 |
+| **Layer 2A** | `domain/systems/{attributes, locomotion, combat, navigation, world}` | `M-24` → `M-28` | Layer 0, Layer 1, Layer 2K (Theo thứ tự: `attributes`/`locomotion` ← `combat`/`navigation` ← `world`) | Layer 2B, Layer 3, Layer 4, singleton `App` |
+| **Layer 2B** | `domain/systems/{player, camera, artificial_intelligence, cultivation, inventory, economy, quest, dialogue, environment, audio, visual_effects, cinematics}` | `M-29` → `M-40` | Layer 0, Layer 1, Layer 2K, Layer 2A | Gọi ngang sang module Bậc 2B khác, Layer 3, Layer 4, singleton `App` |
+| **Layer 3** | `application/` | `M-41` → `M-45` | Layer 0, Layer 1, Layer 2 (2K, 2A, 2B) | Layer 4 (`user_interface/`), `tools/`, `tests/` |
+| **Layer 4** | `user_interface/`, `bootstrap/` | `M-46` → `M-50` | Layer 0, Layer 1 (`Result`, `SafeArea`), Layer 3 (`flow`, `input_router`, `view_models`); `bootstrap/` được mount động `tools/` khi debug | **CẤM gọi thẳng Layer 2 (`domain/`)** |
+| **Dev/CI** | `tests/`, `tools/` | `M-51` → `M-54` | Mọi tầng để kiểm thử & công cụ | **Bị loại bỏ 100% khi Export Release** |
 
 ---
 
-## PHẦN E — DANH MỤC 100% THƯ MỤC & ÁNH XẠ FILE CHUẨN XÁC
+## MỤC 4 — CÂY THƯ MỤC DỰ ÁN TOÀN PHẦN (PRODUCTION-READY)
 
-> Mỗi file trong cây dưới đây được gắn thẻ tài liệu đặc tả chi tiết: **`[B1]`** = Tạo ngay ở Bản 1, **`[B2]`** = Đặc tả code chi tiết ở Bản 2, **`[B3]`** = Đặc tả dữ liệu/scene chi tiết ở Bản 3, **`[B4]`** = Đặc tả shader/CI/pipeline ở Bản 4.
+> **Quy tắc Tạo Thư mục:** Khi khởi tạo dự án ở Phase 0, tạo đầy đủ toàn bộ cây thư mục dưới đây (có thể đặt `.gitkeep` tạm thời trong các thư mục rỗng trước khi `DOC-02` và `DOC-03` điền file thật, và xóa `.gitkeep` sau khi thư mục đã có file).
 
 ```text
 aoiverse/
-├── AGENTS.md                                      # [B1/B4] Hiến pháp & Quy trình AI Agent (Đồng bộ từ AOI-X)
-├── project.godot                                  # [B1] Cấu hình Godot 4.8-stable (Jolt, Strict Typing, Autoload App)
-├── export_presets.cfg                             # [B1] Cấu hình Android (API 36, 16KB ELF), iOS, PC + exclude_filter
-├── .gitignore                                     # [B1] Bỏ qua .godot/, build/, *.tmp
-├── .gitattributes                                 # [B1] Quy chuẩn Git LFS cho binary assets
 │
-├── configuration/                                 # [LAYER 0] Cấu hình tĩnh đọc lúc Boot
-│   ├── graphics/
-│   │   ├── presets.json                           # [B3] Tier đồ họa (Ultra PC, High/Mid/Low Mobile, Legacy Compat)
-│   │   └── hardware_rules.json                    # [B3] Whitelist/Blacklist GPU Adreno/Mali/Apple & ngưỡng RAM
-│   ├── telemetry/
-│   │   └── flags.json                             # [B3] Cờ Crash, Analytics, Thermal warning, Privacy defaults
-│   └── runtime/
-│       └── app_cfg.json                           # [B3] Giới hạn Pool, Cache LRU, Timeout Save, FPS divisors
+├── bootstrap/                                         # [M-50 | Layer 4] Khởi động, Probe phần cứng, Warmup Shader
 │
-├── data/                                          # [LAYER 0] Dữ liệu Cân bằng & Nội dung
-│   ├── schemas/                                   # [B3] 14 JSON Schemas bắt buộc (100% coverage)
-│   │   ├── combat.json
-│   │   ├── skills.json
-│   │   ├── enemies.json
-│   │   ├── items.json
-│   │   ├── realms.json
-│   │   ├── status_effects.json
-│   │   ├── loot_tables.json
-│   │   ├── quests.json
-│   │   ├── dialogues.json
-│   │   ├── cultivation.json
-│   │   ├── economy.json
-│   │   ├── artificial_intelligence.json
-│   │   ├── world.json
-│   │   └── registries.json
-│   ├── registries/
-│   │   ├── global_ids.json                        # [B3] Từ điển ID chuẩn (Items, Skills, Regions, Quests)
-│   │   └── err_codes.json                         # [B3] Bảng mã lỗi Result chuẩn hóa
-│   ├── catalog/
-│   │   ├── archetypes.json                        # [B3] Kiểu thân hình/tốc độ gốc
-│   │   ├── realms.json                            # [B3] Hệ thống Cảnh giới Tu Tiên (Luyện Khí → Độ Kiếp)
-│   │   ├── skills.json                            # [B3] Công pháp, Chiêu thức, Projectile, Cooldown, Linh lực
-│   │   ├── status_effects.json                    # [B3] Buff/Debuff/DoT/Khống chế
-│   │   ├── items.json                             # [B3] Pháp bảo, Đan dược, Linh thảo, Nguyên liệu
-│   │   ├── enemies.json                           # [B3] Yêu thú, Ma tu, Boss
-│   │   ├── loot_tables.json                       # [B3] Bảng rơi đồ có trọng số
-│   │   ├── quests.json                            # [B3] Nhiệm vụ Chính tuyến / Kỳ ngộ
-│   │   └── dialogues/
-│   │       └── elder_intro.json                   # [B3] Cây hội thoại phân nhánh mẫu
-│   ├── balance/
-│   │   ├── combat.json                            # [B3] Hệ số sát thương, Hộ giáp, Bạo kích, Hitstop
-│   │   ├── cultivation.json                       # [B3] Linh khí cần thiết, Tỷ lệ đột phá, Tâm ma
-│   │   ├── economy.json                           # [B3] Tỷ giá Linh thạch, Công thức Luyện đan/Rèn khí
-│   │   └── artificial_intelligence.json           # [B3] Token slot công kích, Tầm nhìn, Aggro leash
-│   ├── world/
-│   │   ├── manifest.json                          # [B3] Danh sách Region & Pack ID (Base vs PAD/ODR)
-│   │   ├── regions.json                           # [B3] Grid Cell tọa độ, Scene path, Thời tiết vùng
-│   │   └── points_of_interest.json                # [B3] Tọa độ Trận pháp truyền tống, Bí cảnh, NPC
-│   └── localization/
-│       ├── strings_source.csv                     # [B3] Nguồn chuỗi dịch gốc dùng để sinh/sync .po
-│       ├── vi.po                                  # [B3] Bản dịch Tiếng Việt chuẩn Unicode
-│       └── en.po                                  # [B3] Bản dịch Tiếng Anh
+├── configuration/                                     # [M-01 | Layer 0] Cấu hình JSON theo môi trường & đồ họa
+│   ├── environments/                                  # Cấu hình dev / staging / production
+│   ├── quality_presets/                               # Preset low / medium / high / custom
+│   └── telemetry/                                     # Feature flags, ngưỡng cảnh báo nhiệt & hiệu năng
 │
-├── assets/                                        # [LAYER 0] 0% Gameplay Script trên Scene/Prefab
-│   ├── actors/                                    # Tự trị 1 tầng (Rule 6) — Root Scale bắt buộc (1,1,1)
-│   │   ├── hero/
-│   │   │   ├── prefab.tscn                        # [B3] Node3D + Mesh + Skeleton3D + SpringBoneSimulator3D
-│   │   │   ├── model.glb                          # [B4]
-│   │   │   ├── albedo.png                         # [B4]
-│   │   │   ├── normal.png                         # [B4]
-│   │   │   ├── orm.png                            # [B4]
-│   │   │   └── mat.tres                           # [B3] Dùng character.gdshader
-│   │   ├── wolf_boss/
-│   │   │   ├── prefab.tscn                        # [B3]
-│   │   │   ├── model.glb                          # [B4]
-│   │   │   └── mat.tres                           # [B3]
-│   │   └── elder_npc/
-│   │       ├── prefab.tscn                        # [B3]
-│   │       ├── model.glb                          # [B4]
-│   │       └── mat.tres                           # [B3]
-│   ├── shared_libraries/
-│   │   └── humanoid_animations/
-│   │       ├── locomotion.res                     # [B4] AnimationLibrary dùng chung (gắn lúc assembly)
-│   │       ├── combat.res                         # [B4]
-│   │       └── skeleton_profile.tres              # [B3] SkeletonProfileHumanoid
-│   ├── environment/
+├── data/                                              # [M-02 → M-08 | Layer 0] Dữ liệu thuần thiết kế game
+│   ├── schemas/                                       # [M-02] 14 JSON Schemas kiểm định toàn bộ catalog & balance
+│   ├── registries/                                    # [M-03] Bảng ánh xạ ID -> Đường dẫn Asset / Scene / Sound
+│   ├── catalog/                                       # [M-04] Danh mục thực thể (skills, items, enemies, quests, realms...)
+│   ├── balance/                                       # [M-05] Thông số cân bằng (combat, cultivation, economy, artificial_intelligence)
+│   ├── world/                                         # [M-06] Bản đồ Cell, vùng đất, điểm dịch chuyển, bảng thời tiết
+│   ├── dialogues/                                     # [M-07] Cây hội thoại JSON theo từng nhân vật / nhiệm vụ
+│   └── localization/                                  # [M-08] Ngôn ngữ nguồn & bản dịch (.csv, .po cho Tiếng Việt / Tiếng Anh)
+│
+├── assets/                                            # [M-09 → M-15 | Layer 0] Tài nguyên thuần (0% Gameplay Script)
+│   ├── shared_libraries/                              # [M-09] Tài nguyên dùng chung không phá tính tự trị Actor
+│   │   └── humanoid_animations/                       # Thư viện animation chuẩn SkeletonProfileHumanoid
+│   ├── actors/                                        # [M-10] Mỗi thực thể 1 thư mục tự trị duy nhất một tầng
+│   │   ├── hero/                                      # Nhân vật chính (.glb, albedo, normal, surface_masks, material, prefab)
+│   │   ├── elder_villager/                            # Nhân vật phụ (NPC) mẫu
+│   │   ├── spirit_slime/                              # Quái thường mẫu
+│   │   └── crimson_sword_boss/                        # Boss mẫu
+│   ├── environment/                                   # [M-11] Tài sản môi trường độc lập từng món
 │   │   ├── pine_tree/
-│   │   │   ├── prefab.tscn                        # [B3]
-│   │   │   ├── model.glb                          # [B4]
-│   │   │   └── mat.tres                           # [B3] Dùng foliage.gdshader
-│   │   ├── ancient_shrine/
-│   │   │   ├── prefab.tscn                        # [B3]
-│   │   │   ├── model.glb                          # [B4]
-│   │   │   └── mat.tres                           # [B3] Dùng world.gdshader
-│   │   └── cliff_rock/
-│   │       ├── prefab.tscn                        # [B3]
-│   │       ├── model.glb                          # [B4]
-│   │       └── mat.tres                           # [B3] Dùng world.gdshader
-│   ├── shaders/                                   # [B4] 1 Tổ hợp Shader hỗ trợ 3 Renderer
-│   │   ├── common.gdshaderinc                     # Global uniforms, NDC/sRGB compat helpers
-│   │   ├── illusions.gdshaderinc                  # Fake SSR, Fake Rim, Fake Fog, Dual-Mode helpers
-│   │   ├── character.gdshader                     # Hair Anisotropic, Skin Rim, HitFlash, Dissolve
-│   │   ├── world.gdshader                         # Triplanar, Stochastic Anti-tiling, Wetness, Origin Offset
-│   │   ├── water.gdshader                         # Forward+ SSR / Mobile-Compat Planar-Fresnel Illusion
-│   │   ├── foliage.gdshader                       # Wind sway GPU + Translucency
-│   │   ├── particle_fx.gdshader                   # Soft particles (Depth compat-safe) + Dissolve + Trail3D
-│   │   └── screen_overlay.gdshader                # Distortion, Vignette, Hit Chromatic, Raindrops
-│   ├── visual_effects/                            # 0% Script (PoolAdapter ở Layer 1 điều khiển)
+│   │   ├── ancient_rock/
+│   │   ├── sect_pavilion/
+│   │   └── water_plane/
+│   ├── world_regions/                                 # [M-12] Các vùng bản đồ tĩnh ghép sẵn để Streamer nạp theo Cell
+│   │   ├── bamboo_valley/                             # Vùng tân thủ (Static meshes + Terrain + NavMesh + Lightmap + Anchors)
+│   │   └── cloud_sect/                                # Vùng tông môn
+│   ├── visual_effects/                                # [M-13] Scene hiệu ứng thuần hình ảnh (GPUParticles3D + Trail3D, 0 script)
 │   │   ├── combat/
-│   │   │   ├── wind_slash_01.tscn                 # [B3] GPUParticles3D + Trail3D
-│   │   │   └── sword_spark_01.tscn                # [B3]
 │   │   ├── weather/
-│   │   │   └── rain_storm_rig.tscn                # [B3]
-│   │   └── warmup_rig.tscn                        # [B3] Rig chứa đủ ShaderMaterial để warmup PSO
-│   ├── audio/
-│   │   ├── bgm/                                   # [B4] .ogg streaming
-│   │   ├── sfx/                                   # [B4] .wav / .ogg mono/spatial
-│   │   ├── ambient/                               # [B4]
-│   │   └── bus_layout.tres                        # [B3] Master (Limiter -1dB) -> BGM / SFX / UI / Ambient
-│   ├── fonts/
-│   │   ├── main_vi_en.ttf                         # [B4] Hỗ trợ đầy đủ bảng mã Tiếng Việt
-│   │   └── ui_icons.ttf                           # [B4]
-│   └── user_interface/
-│       ├── main_theme.tres                        # [B3] Godot 4.8 Theme (kèm Theme Sound Items)
-│       └── icons_atlas.png                        # [B4]
+│   │   └── environmental/
+│   ├── shaders/                                       # [M-14] 1 tổ hợp shader thống nhất (Forward+ / Mobile / Compatibility)
+│   │   └── includes/                                  # Các file .gdshaderinc dùng chung (NDC, sRGB, gió, ẩm ướt, độ sâu)
+│   ├── fonts/                                         # Bộ chữ hỗ trợ đầy đủ Unicode Tiếng Việt & MSDF
+│   ├── audio/                                         # [M-15] Tệp âm thanh gốc (.ogg, .wav)
+│   │   ├── music/
+│   │   ├── sound_effects/
+│   │   └── ambience/
+│   └── themes/                                        # Giao diện Theme Godot, icon và ảnh nền UI
+│       ├── icons/
+│       └── textures/
 │
-├── foundation/                                    # [LAYER 1] Nền tảng Độc lập
-│   ├── app.gd                                     # [B2] Autoload duy nhất — Composition Root & Lifecycle Host
-│   ├── interfaces/
-│   │   ├── crash_reporter.gd                      # [B2] @abstract
-│   │   ├── cloud_storage.gd                       # [B2] @abstract
-│   │   ├── store_billing.gd                       # [B2] @abstract
-│   │   ├── analytics.gd                           # [B2] @abstract
-│   │   ├── poolable.gd                            # [B2] @abstract PoolableAdapter (RefCounted/Node)
-│   │   └── resettable.gd                          # [B2] @abstract
-│   ├── patterns/
-│   │   ├── result.gd                              # [B2] Result<T, ErrCode>
-│   │   ├── object_pool.gd                         # [B2] Prewarm, STEAL_OLDEST, Per-frame budget
-│   │   ├── event_bus.gd                           # [B2] Typed Pub/Sub + Subscriber baseline leak check
-│   │   └── state_machine.gd                       # [B2] Hierarchical FSM base
-│   ├── services/
-│   │   ├── logger.gd                              # [B2] Ring buffer crash dump + console
-│   │   ├── storage_io.gd                          # [B2] Atomic Write-Temp-Rename + Quarantine + Emergency Sync
-│   │   ├── data_store.gd                          # [B2] Nạp JSON + Schema check + JsonCoerce
-│   │   ├── asset_loader.gd                        # [B2] Async ResourceLoader + LRU Cache giới hạn
-│   │   ├── pool_adapter.gd                        # [B2] Điều khiển GPUParticles3D/Trail3D/OmniLight Layer 0
-│   │   ├── telemetry_svc.gd                       # [B2] Monitor FPS/RAM/Thermal
-│   │   └── stub_impls.gd                          # [B2] Stub an toàn cho Dev/Offline
-│   └── utilities/
-│       ├── clock.gd                               # [B2] Multi-channel (Sim / Local Hitstop / Unscaled UI)
-│       ├── rng.gd                                 # [B2] Deterministic RandomNumberGenerator wrapper
-│       ├── math_ext.gd                            # [B2] Spring damp, angle wrap, spatial helpers
-│       ├── freeze.gd                              # [B2] Deep-freeze read-only helper (làm sâu cả nested Dict/Array)
-│       ├── validation.gd                          # [B2] Runtime invariants
-│       └── json_coerce.gd                         # [B2] Ép kiểu an toàn JSON float/Variant -> Static Types
+├── foundation/                                        # [M-16 → M-19 | Layer 1] Hạ tầng kỹ thuật độc lập Game Logic
+│   ├── interfaces/                                    # [M-16] Hợp đồng nền tảng (@abstract CrashReporter, CloudStorage, Poolable...)
+│   ├── patterns/                                      # [M-17] Result, Typed EventBus, ObjectPool v2, FiniteStateMachine
+│   ├── services/                                      # [M-18] SaveStorage, DataStore, AssetLoader, PoolAdapter, Telemetry, PlatformAdapters
+│   └── utilities/                                     # [M-19] MultiChannelClock, RandomGenerator, JsonCoercion, Validation, Freeze, SafeArea
 │
-├── domain/                                        # [LAYER 2] Logic Nghiệp vụ Thuần
-│   ├── kernel/                                    # [LAYER 2K]
-│   │   ├── constants/
-│   │   │   ├── physics_layers.gd                  # [B2] Khóa cứng 32 Physics Bitmasks
-│   │   │   ├── capability_keys.gd                 # [B2] Key hằng số cho CapabilityRegistry
-│   │   │   ├── group_names.gd                     # [B2]
-│   │   │   └── err_codes.gd                       # [B2]
-│   │   ├── definitions/                           # Immutable DTOs sau khi nạp DataStore
-│   │   │   ├── combat.gd                          # [B2]
-│   │   │   ├── realm.gd                           # [B2]
-│   │   │   ├── item.gd                            # [B2]
-│   │   │   ├── skill.gd                           # [B2]
-│   │   │   ├── status.gd                          # [B2]
-│   │   │   ├── enemy.gd                           # [B2]
-│   │   │   ├── quest.gd                           # [B2]
-│   │   │   ├── economy.gd                         # [B2]
-│   │   │   └── region.gd                          # [B2]
-│   │   ├── events/
-│   │   │   ├── base.gd                            # [B2]
-│   │   │   ├── ns.gd                              # [B2] Namespace Constants
-│   │   │   ├── hit_landed.gd                      # [B2]
-│   │   │   ├── entity_died.gd                     # [B2]
-│   │   │   ├── realm_brkthr.gd                    # [B2]
-│   │   │   ├── quest_prog.gd                      # [B2]
-│   │   │   ├── region_chg.gd                      # [B2]
-│   │   │   ├── env_exposure.gd                    # [B2]
-│   │   │   ├── item_chg.gd                        # [B2]
-│   │   │   └── combat_tgt.gd                      # [B2]
-│   │   ├── interfaces/                            # @abstract Capability Components (extends Node/RefCounted)
-│   │   │   ├── damage_receiver.gd                 # [B2]
-│   │   │   ├── interact_target.gd                 # [B2]
-│   │   │   ├── stat_src.gd                        # [B2]
-│   │   │   ├── persistent_agent.gd                # [B2]
-│   │   │   └── targetable.gd                      # [B2]
-│   │   └── value_objects/
-│   │       ├── dmg_payload.gd                     # [B2]
-│   │       ├── stat_mod.gd                        # [B2]
-│   │       ├── world_pos.gd                       # [B2] (CellCoord + local_offset) chống lỗi Origin Shift
-│   │       └── cast_req.gd                        # [B2]
-│   │
-│   └── systems/                                   # [LAYER 2A & 2B]
-│       ├── attributes/                            # [2A]
-│       │   ├── stats.gd                           # [B2]
-│       │   └── mod_stack.gd                       # [B2]
-│       ├── locomotion/                            # [2A]
-│       │   ├── motor.gd                           # [B2]
-│       │   ├── air_ctrl.gd                        # [B2]
-│       │   └── mantle.gd                          # [B2]
-│       ├── combat/                                # [2A]
-│       │   ├── dmg_math.gd                        # [B2] Pure math (testable không cần SceneTree)
-│       │   ├── pipeline.gd                        # [B2]
-│       │   ├── health.gd                          # [B2]
-│       │   ├── resource_pool.gd                   # [B2] Linh lực (Qi) & Thể lực (Stamina)
-│       │   ├── hitbox.gd                          # [B2] Dùng *_into() zero-alloc
-│       │   ├── hurtbox.gd                         # [B2] Triển khai DamageReceiver component
-│       │   ├── skill_runner.gd                    # [B2]
-│       │   ├── status_runner.gd                   # [B2]
-│       │   ├── proj_runner.gd                     # [B2] Đạn phép pooled (Layer 12-16) + *_into sweep
-│       │   ├── area_hazard.gd                     # [B2] Trận pháp / AoE DoT pooled
-│       │   ├── tgt_lock.gd                        # [B2] Smart Soft-lock & Hard Lock-on
-│       │   └── loadout.gd                         # [B2] Skill Deck, Cooldowns, Combo branch
-│       ├── navigation/                            # [2A]
-│       │   └── baker.gd                           # [B2]
-│       ├── world/                                 # [2A]
-│       │   ├── streamer.gd                        # [B2] Stream static region & emit RegionChgEvent
-│       │   ├── origin_shift.gd                    # [B2] Origin Shift 6 bước + reset_physics_interpolation
-│       │   ├── lod_proxy.gd                       # [B2]
-│       │   └── cell_state.gd                      # [B2] Dùng WorldPos
-│       │
-│       ├── player/                                # [2B]
-│       │   ├── ctrl.gd                            # [B2]
-│       │   └── states/
-│       │       ├── idle.gd                        # [B2]
-│       │       ├── move.gd                        # [B2]
-│       │       ├── dodge.gd                       # [B2]
-│       │       ├── attack.gd                      # [B2]
-│       │       ├── cast.gd                        # [B2]
-│       │       ├── hurt.gd                        # [B2]
-│       │       └── dead.gd                        # [B2]
-│       ├── camera/                                # [2B]
-│       │   ├── rig.tscn                           # [B3] Logic prefab (Pivot / OffsetRig / Camera3D)
-│       │   ├── rig.gd                             # [B2]
-│       │   ├── offset_rig.gd                      # [B2] Shake & FOV delta tách biệt Orbit
-│       │   ├── anti_clip.gd                       # [B2] 5-ray/sphere *_into() không giật
-│       │   ├── occl.gd                            # [B2] Thấu thị / làm mờ vật cản
-│       │   ├── shake.gd                           # [B2]
-│       │   └── modes/
-│       │       ├── first.gd                       # [B2]
-│       │       ├── third.gd                       # [B2]
-│       │       └── free.gd                        # [B2]
-│       ├── artificial_intelligence/               # [2B]
-│       │   ├── director.gd                        # [B2] Attack Token System
-│       │   ├── percept.gd                         # [B2] Vision/Hearing + *_into() LOS
-│       │   ├── ctrl.gd                            # [B2]
-│       │   └── states/
-│       │       ├── idle.gd                        # [B2]
-│       │       ├── patrol.gd                      # [B2]
-│       │       ├── chase.gd                       # [B2]
-│       │       ├── combat.gd                      # [B2]
-│       │       ├── stunned.gd                     # [B2]
-│       │       └── dead.gd                        # [B2]
-│       ├── cultivation/                           # [2B]
-│       │   ├── prog.gd                            # [B2] Tích lũy Linh khí
-│       │   └── brkthr.gd                          # [B2] Đột phá Cảnh giới & Tâm ma
-│       ├── inventory/                             # [2B]
-│       │   ├── storage.gd                         # [B2] Túi Càn Khôn
-│       │   └── equip.gd                           # [B2] Trang bị & StatSrc component
-│       ├── economy/                               # [2B]
-│       │   ├── wallet.gd                          # [B2] Linh thạch / Tiền tệ
-│       │   ├── shop.gd                            # [B2] Giao dịch Thương nhân
-│       │   └── crafting.gd                        # [B2] Luyện đan / Rèn Pháp bảo
-│       ├── quest/                                 # [2B]
-│       │   └── tracker.gd                         # [B2]
-│       ├── dialogue/                              # [2B]
-│       │   └── runner.gd                          # [B2]
-│       ├── environment/                           # [2B]
-│       │   ├── time_cycle.gd                      # [B2] Chu kỳ Ngày / Đêm
-│       │   └── weather_director.gd                # [B2] g_world_wetness, g_wind_dir, Mái hiên
-│       ├── audio/                                 # [2B]
-│       │   ├── bgm_ctrl.gd                        # [B2]
-│       │   └── sfx_ctrl.gd                        # [B2] min_retrigger_ms + spatial pooling
-│       ├── visual_effects/                        # [2B]
-│       │   ├── spawner.gd                         # [B2] Spatial Coalescing + Per-frame Budget + <=2 Dynamic Lights
-│       │   ├── camera_overlay.tscn                # [B3] CanvasLayer dưới UI (đổi tên từ screen_fx)
-│       │   ├── camera_overlay.gd                  # [B2]
-│       │   └── depth_compositor.gd                # [B2] CompositorEffect cho Forward+/Mobile khi cần 3D Depth
-│       └── cinematics/                            # [2B]
-│           └── director.gd                        # [B2]
+├── domain/                                            # [M-20 → M-40 | Layer 2] Toàn bộ Quy tắc & Mô phỏng Gameplay
+│   ├── kernel/                                        # [Layer 2K] Định nghĩa cốt lõi dùng chung toàn Domain
+│   │   ├── definitions/                               # [M-20] Lớp dữ liệu tĩnh ánh xạ từ JSON (Combat, Skill, Item, Realm, Economy)
+│   │   ├── interfaces/                                # [M-21] Hợp đồng Capability Component (Damageable, Persistent, StatSource, Interactable)
+│   │   ├── value_objects/                             # [M-22] Dữ liệu giá trị bất biến (DamagePayload, WorldPosition)
+│   │   └── events/                                    # [M-23] Event DTOs (Base, EventNames, HitLanded, RealmBreakthrough, RegionChanged...)
+│   └── systems/                                       # Hệ thống mô phỏng Gameplay (Không gọi Singleton App!)
+│       ├── attributes/                                # [M-24 | 2A] StatBlock, Modifier, Calculator (Pipeline tính chỉ số)
+│       ├── locomotion/                                # [M-25 | 2A] Vật lý di chuyển, Root Motion, leo trèo, mặt nước
+│       ├── combat/                                    # [M-26 | 2A] DamageMath, Pipeline, Health, ResourcePool, Hitbox/Hurtbox, Projectiles, Targeting, Loadout
+│       ├── navigation/                                # [M-27 | 2A] Quản lý NavigationRegion3D theo Cell & tối ưu Agent
+│       ├── world/                                     # [M-28 | 2A] CellStreamer, OriginShifting (512m), CellState, LodProxy
+│       ├── player/                                    # [M-29 | 2B] Bộ não điều khiển nhân vật chính & Bộ đệm lệnh Input
+│       │   └── states/                                # Máy trạng thái nhân vật (Idle, Move, Attack, Dodge, Hurt, Dead)
+│       ├── camera/                                    # [M-30 | 2B] Rig, OffsetRig, AntiClip (*_into), Shake, Occlusion
+│       │   └── modes/                                 # Chế độ máy quay (FirstPerson, ThirdPerson, LockOn, Cinematic)
+│       ├── artificial_intelligence/                   # [M-31 | 2B] Director (Token tấn công), Perception (*_into), Controller, BehaviorTree
+│       ├── cultivation/                               # [M-32 | 2B] Tu luyện Linh khí, Cảnh giới, Độ kiếp (Breakthrough)
+│       ├── inventory/                                 # [M-33 | 2B] Túi đồ (Bag), Trang bị (Equipment), Xếp chồng (Stack)
+│       ├── economy/                                   # [M-34 | 2B] Ví Linh thạch (Wallet), Cửa hàng (Shop), Luyện đan & Rèn khí (Crafting)
+│       ├── quest/                                     # [M-35 | 2B] Theo dõi tiến độ và điều kiện nhiệm vụ
+│       ├── dialogue/                                  # [M-36 | 2B] Bộ chạy hội thoại rẽ nhánh dựa trên cờ thế giới
+│       ├── environment/                               # [M-37 | 2B] Chu kỳ Ngày/Đêm (TimeCycle) & Bộ điều phối Thời tiết (WeatherDirector)
+│       ├── audio/                                     # [M-38 | 2B] MusicPlayer, SoundEffectsPlayer (Coalescing + Limiter), SpatialAudio
+│       ├── visual_effects/                            # [M-39 | 2B] Pooled Spawner, CameraOverlay (Canvas), DepthCompositor (Forward+/Mobile)
+│       └── cinematics/                                # [M-40 | 2B] Khung chạy cắt cảnh nội bộ (Cutscenes)
 │
-├── application/                                   # [LAYER 3] Nhạc trưởng Hệ thống
-│   ├── flow.gd                                    # [B2] Boot -> Menu -> Loading -> Gameplay -> Pause -> Teardown
-│   ├── input_router.gd                            # [B2] KBM / Gamepad / Touch + Auto-swap Icon Glyphs
-│   ├── capabilities/
-│   │   ├── probe.gd                               # [B2] Probe đa tầng (kể cả GL Compatibility)
-│   │   ├── presets.gd                             # [B2] Áp dụng Tier & cảnh báo nếu override
-│   │   └── settings.gd                            # [B2] Lưu/đọc User Settings, Swappy mode, Custom Touch Layout
-│   ├── session/
-│   │   ├── runner.gd                              # [B2] Vòng đời phiên chơi & Warmup PSO
-│   │   ├── assembly.gd                            # [B2] Pure DI Composer + CapabilityRegistry + AnimLibrary mount
-│   │   ├── population.gd                          # [B2] Nghe streamer (2A) để spawn/despawn Actor/NPC/Loot (2B)
-│   │   └── teardown.gd                            # [B2] Dọn sạch Session chống Leak
-│   ├── coordinators/
-│   │   ├── loot.gd                                # [B2]
-│   │   ├── rewards.gd                             # [B2]
-│   │   ├── interact.gd                            # [B2]
-│   │   ├── travel.gd                              # [B2] Fast Travel đa Cell + Loading transition
-│   │   └── death_respawn.gd                       # [B2] Checkpoint, hồi sinh, reset Aggro/Boss
-│   ├── persistence/
-│   │   ├── coord.gd                               # [B2] Debounced Pause Auto-Save + Sync Emergency Flush
-│   │   ├── bundle.gd                              # [B2] Serialize Save dùng WorldPos + Checksum
-│   │   ├── migrator.gd                            # [B2] Nâng cấp schema Save v1 -> vN
-│   │   └── recovery.gd                            # [B2] Safe rollback & Quarantine file hỏng
-│   ├── live_operations/
-│   │   ├── flags.gd                               # [B2] Feature flags từ xa
-│   │   ├── patcher.gd                             # [B2] Tải patch .pck + Ed25519 Signature + SHA-256
-│   │   ├── pack_mgr.gd                            # [B2] Modular .pck (Android PAD Plugin v2 + iOS ODR + Async Load)
-│   │   └── privacy_account.gd                     # [B2] Store Privacy Consent & Xóa tài khoản
-│   └── view_models/
-│       ├── hud.gd                                 # [B2]
-│       ├── inventory.gd                           # [B2]
-│       ├── cultivation.gd                         # [B2]
-│       ├── quest.gd                               # [B2]
-│       ├── dialogue.gd                            # [B2]
-│       ├── shop_crafting.gd                       # [B2]
-│       ├── world_map.gd                           # [B2]
-│       └── settings.gd                            # [B2]
+├── application/                                       # [M-41 → M-45 | Layer 3] Ca sử dụng, Lắp ráp DI, Lưu trữ, Live-Ops
+│   ├── session/                                       # [M-41] SessionRunner (Teardown Gate), Assembly (Pure DI), Population (Spawn theo Cell)
+│   ├── coordinators/                                  # [M-42] Điều phối liên miền (Loot, Rewards, Interact, FastTravel, DeathRespawn)
+│   ├── persistence/                                   # [M-43] SaveCoordinator (Pause Flush), Bundle, SchemaMigrator, QuarantineRecovery
+│   ├── view_models/                                   # [M-44] Chuyển Domain Events -> Signals cho UI (HUD, Inventory, Cultivation, Shop, Map...)
+│   └── live_operations/                               # [M-45] AssetPacks (PAD/ODR), Patcher (Ed25519), RemoteConfig, PrivacyAccount
 │
-├── user_interface/                                # [LAYER 4] CHỈ chạm Layer 3 ViewModels & Layer 0/1
-│   ├── common/
-│   │   ├── safe_area.gd                           # [B2] Xử lý Notch / Tai thỏ / Dynamic Island
-│   │   └── panel_stack.gd                         # [B2] Ngăn xếp đóng/mở Modal Panel
-│   ├── screens/
-│   │   ├── main_menu/
-│   │   │   ├── view.tscn                          # [B3]
-│   │   │   └── view.gd                            # [B2]
-│   │   ├── settings/
-│   │   │   ├── view.tscn                          # [B3]
-│   │   │   ├── view.gd                            # [B2]
-│   │   │   ├── touch_layout.tscn                  # [B3] Trình kéo-thả tùy chỉnh nút cảm ứng Mobile
-│   │   │   └── touch_layout.gd                    # [B2]
-│   │   ├── loading/
-│   │   │   ├── view.tscn                          # [B3]
-│   │   │   └── view.gd                            # [B2]
-│   │   └── pause/
-│   │       ├── view.tscn                          # [B3]
-│   │       └── view.gd                            # [B2]
-│   ├── heads_up_display/
-│   │   ├── overlay.tscn                           # [B3]
-│   │   ├── overlay.gd                             # [B2]
-│   │   ├── minimap.tscn                           # [B3]
-│   │   ├── minimap.gd                             # [B2]
-│   │   ├── boss_bar.tscn                          # [B3]
-│   │   ├── boss_bar.gd                            # [B2]
-│   │   ├── action_bar.tscn                        # [B3]
-│   │   └── action_bar.gd                          # [B2]
-│   ├── panels/
-│   │   ├── inventory/       (view.tscn, view.gd)  # [B3 / B2]
-│   │   ├── cultivation/     (view.tscn, view.gd)  # [B3 / B2]
-│   │   ├── quest/           (view.tscn, view.gd)  # [B3 / B2]
-│   │   ├── dialogue/        (view.tscn, view.gd)  # [B3 / B2]
-│   │   ├── shop_crafting/   (view.tscn, view.gd)  # [B3 / B2]
-│   │   └── world_map/       (view.tscn, view.gd)  # [B3 / B2]
-│   └── widgets/
-│       ├── touch_ctrl.tscn                        # [B3] Godot 4.7+ VirtualJoystick + Custom Layout bind
-│       ├── touch_ctrl.gd                          # [B2]
-│       ├── item_slot.tscn                         # [B3]
-│       ├── item_slot.gd                           # [B2]
-│       ├── stat_badge.tscn                        # [B3]
-│       ├── stat_badge.gd                          # [B2]
-│       ├── interact_prompt.tscn                   # [B3]
-│       └── interact_prompt.gd                     # [B2]
+├── user_interface/                                    # [M-46 → M-49 | Layer 4] Giao diện (Chỉ liên kết ViewModels Layer 3)
+│   ├── screens/                                       # [M-46] Màn hình toàn cảnh
+│   │   ├── main_menu/                                 # Màn hình chính & Quản lý khe lưu
+│   │   ├── settings/                                  # Cài đặt Đồ họa, Âm thanh, Ngôn ngữ & Chỉnh vị trí nút cảm ứng
+│   │   ├── loading/                                   # Màn hình chờ Stream & Warmup Shader
+│   │   └── pause/                                     # Màn hình tạm dừng
+│   ├── heads_up_display/                              # [M-47] Thanh máu, Linh lực, Ô chiêu thức, Bản đồ nhỏ (Minimap)
+│   ├── panels/                                        # [M-48] Các bảng chức năng mở đè
+│   │   ├── inventory/
+│   │   ├── cultivation/
+│   │   ├── quest/
+│   │   ├── dialogue/
+│   │   ├── shop_and_crafting/
+│   │   └── world_map/
+│   └── widgets/                                       # [M-49] Thành phần tái sử dụng (TouchControls, Dialogs, Tooltips, StatRows)
 │
-├── bootstrap/                                     # [LAYER 4] Điểm nhập Engine
-│   ├── entry.tscn                                 # [B3] Main Scene trong project.godot
-│   └── entry.gd                                   # [B2] Mount App -> Flow -> Dynamic DevOverlay (Debug only)
+├── tests/                                             # [M-51 | Dev/CI Only — Loại bỏ khi Release]
+│   ├── foundation/                                    # Kiểm thử ObjectPool, Result, EventBus, JsonCoercion
+│   ├── data/                                          # Kiểm thử Schema & Cross-Reference giữa các JSON/Registries
+│   ├── combat/                                        # Kiểm thử công thức DamageMath, Status, Projectile
+│   ├── integration/                                   # Kiểm thử chu trình Gameplay hoàn chỉnh (Combat -> Loot -> Quest -> Save -> Reload)
+│   └── benchmarks/                                    # Đo lường rò rỉ bộ nhớ, Orphan Nodes & Stress Test Pool
 │
-├── tests/                                         # [CÔ LẬP] Tự động xóa khỏi bản Release
-│   ├── foundation/
-│   │   └── pool_stress.gd                         # [B2]
-│   ├── data/
-│   │   └── xref.gd                                # [B2]
-│   ├── combat/
-│   │   └── dmg_math.gd                            # [B2]
-│   ├── integration/
-│   │   └── rpg_loop.gd                            # [B2]
-│   └── benchmarks/
-│       ├── combat_stress.gd                       # [B2]
-│       ├── memory_soak.gd                         # [B2]
-│       └── frame_pacing.gd                        # [B2]
-│
-└── tools/                                         # [CÔ LẬP] Tự động xóa khỏi bản Release
-    ├── data_validator/
-    │   └── cli.gd                                 # [B2] Kiểm định 14 JSON Schemas, IDs, XRef, .po Unicode
-    ├── developer_overlay/
-    │   ├── panel.tscn                             # [B3] Nạp động lúc Debug (FPS, RAM, Hitboxes, Thermal)
-    │   └── panel.gd                               # [B2]
-    └── release_auditor/
-        └── cli.gd                                 # [B2] Kiểm tra .pck/.aab đầu ra (0% tools/tests, 16KB align)
+└── tools/                                             # [M-52 → M-54 | Dev/CI Only — Loại bỏ khi Release]
+    ├── data_validator/                                # [M-52] Công cụ dòng lệnh kiểm tra Schema, Cross-Ref & Dấu Tiếng Việt
+    ├── developer_overlay/                             # [M-53] Bảng thông số Debug & Lệnh Cheat (chỉ nạp động khi Debug)
+    ├── release_auditor/                               # [M-54] Quét .pck/.aab sau build xác nhận 0% tools/*, tests/* & 16KB ELF Alignment
+    └── build_scripts/                                 # Script CI/CD, đồng bộ .uid và xuất bản đa nền tảng
+```
+
+### Danh sách Phẳng Toàn bộ Thư mục (Dành cho AI Agent Tạo Hàng loạt Không Sai Sót)
+AI ở Phase 0 dùng đúng danh sách 104 đường dẫn dưới đây để tạo cây thư mục nguyên vẹn (0 thiếu, 0 thừa):
+
+```text
+bootstrap
+configuration/environments
+configuration/quality_presets
+configuration/telemetry
+data/schemas
+data/registries
+data/catalog
+data/balance
+data/world
+data/dialogues
+data/localization
+assets/shared_libraries/humanoid_animations
+assets/actors/hero
+assets/actors/elder_villager
+assets/actors/spirit_slime
+assets/actors/crimson_sword_boss
+assets/environment/pine_tree
+assets/environment/ancient_rock
+assets/environment/sect_pavilion
+assets/environment/water_plane
+assets/world_regions/bamboo_valley
+assets/world_regions/cloud_sect
+assets/visual_effects/combat
+assets/visual_effects/weather
+assets/visual_effects/environmental
+assets/shaders/includes
+assets/fonts
+assets/audio/music
+assets/audio/sound_effects
+assets/audio/ambience
+assets/themes/icons
+assets/themes/textures
+foundation/interfaces
+foundation/patterns
+foundation/services
+foundation/utilities
+domain/kernel/definitions
+domain/kernel/interfaces
+domain/kernel/value_objects
+domain/kernel/events
+domain/systems/attributes
+domain/systems/locomotion
+domain/systems/combat
+domain/systems/navigation
+domain/systems/world
+domain/systems/player/states
+domain/systems/camera/modes
+domain/systems/artificial_intelligence
+domain/systems/cultivation
+domain/systems/inventory
+domain/systems/economy
+domain/systems/quest
+domain/systems/dialogue
+domain/systems/environment
+domain/systems/audio
+domain/systems/visual_effects
+domain/systems/cinematics
+application/session
+application/coordinators
+application/persistence
+application/view_models
+application/live_operations
+user_interface/screens/main_menu
+user_interface/screens/settings
+user_interface/screens/loading
+user_interface/screens/pause
+user_interface/heads_up_display
+user_interface/panels/inventory
+user_interface/panels/cultivation
+user_interface/panels/quest
+user_interface/panels/dialogue
+user_interface/panels/shop_and_crafting
+user_interface/panels/world_map
+user_interface/widgets
+tests/foundation
+tests/data
+tests/combat
+tests/integration
+tests/benchmarks
+tools/data_validator
+tools/developer_overlay
+tools/release_auditor
+tools/build_scripts
 ```
 
 ---
 
-## PHẦN F — CÁC TỆP CẤU HÌNH GỐC (`[B1]` — TẠO NGAY CÙNG FOLDERS)
+## MỤC 5 — LỘ TRÌNH THỰC THI TỔNG THỂ & CỔNG KIỂM ĐỊNH (PHASE 0 → PHASE 7)
 
-### 1. `.gitignore`
-```gitignore
-# Godot 4.x generated
-.godot/
-*.translation
-export/
-builds/
-*.apk
-*.aab
-*.ipa
-*.pck
-*.zip
-*.keystore
-*.jks
+Mọi tiến độ đều bị chặn bởi Cổng Kiểm định (Gate). Không vượt Phase khi Gate trước chưa đạt 100%.
 
-# OS & Editors
-.DS_Store
-Thumbs.db
-*.swp
-*.tmp
-.vscode/
-.idea/
-
-# Local Secrets & Raw Sources
-secrets/
-raw_sources/
-```
-
-### 2. `.gitattributes`
-```gitattributes
-* text=auto eol=lf
-
-# Godot text files
-*.gd text eol=lf
-*.tscn text eol=lf
-*.tres text eol=lf
-*.gdshader text eol=lf
-*.gdshaderinc text eol=lf
-*.godot text eol=lf
-*.cfg text eol=lf
-*.json text eol=lf
-*.csv text eol=lf
-*.po text eol=lf
-*.uid text eol=lf
-
-# Git LFS Binary Assets
-*.glb filter=lfs diff=lfs merge=lfs -text
-*.png filter=lfs diff=lfs merge=lfs -text
-*.webp filter=lfs diff=lfs merge=lfs -text
-*.ktx2 filter=lfs diff=lfs merge=lfs -text
-*.exr filter=lfs diff=lfs merge=lfs -text
-*.hdr filter=lfs diff=lfs merge=lfs -text
-*.ogg filter=lfs diff=lfs merge=lfs -text
-*.wav filter=lfs diff=lfs merge=lfs -text
-*.ttf filter=lfs diff=lfs merge=lfs -text
-*.otf filter=lfs diff=lfs merge=lfs -text
-*.res filter=lfs diff=lfs merge=lfs -text
-```
-
-### 3. `project.godot` (Baseline Chuẩn Godot `4.8-stable`)
-> **Lưu ý cho AI:** Sau khi đặt `project.godot` vào dự án, chạy `godot --headless --import` để Godot 4.8 tự sinh cache `.godot/` và `.uid` cho các asset/script mới.
-
-```ini
-; Engine configuration file.
-; Generated baseline for AOIVERSE (Godot 4.8-stable)
-
-config_version=5
-
-[application]
-
-config/name="AOIVERSE"
-run/main_scene="res://bootstrap/entry.tscn"
-config/features=PackedStringArray("4.8", "Mobile")
-
-[autoload]
-
-App="*res://foundation/app.gd"
-
-[audio]
-
-buses/default_bus_layout="res://assets/audio/bus_layout.tres"
-
-[debug]
-
-gdscript/warnings/untyped_declaration=2
-gdscript/warnings/inferred_declaration=0
-gdscript/warnings/unsafe_property_access=2
-gdscript/warnings/unsafe_method_access=2
-gdscript/warnings/unsafe_cast=2
-gdscript/warnings/unsafe_call_argument=2
-gdscript/warnings/inference_on_variant=2
-gdscript/warnings/return_value_discarded=2
-gdscript/warnings/integer_division=2
-gdscript/warnings/shadowed_variable=2
-gdscript/warnings/static_called_on_instance=2
-gdscript/warnings/unused_parameter=2
-
-[display]
-
-window/size/viewport_width=1280
-window/size/viewport_height=720
-window/stretch/mode="canvas_items"
-window/stretch/aspect="expand"
-window/handheld/orientation=0
-
-[internationalization]
-
-locale/translations=PackedStringArray("res://data/localization/vi.po", "res://data/localization/en.po")
-locale/fallback="en"
-
-[physics]
-
-3d/physics_engine="Jolt Physics"
-common/physics_ticks_per_second=60
-common/physics_interpolation=true
-
-[rendering]
-
-renderer/rendering_method="forward_plus"
-renderer/rendering_method.mobile="mobile"
-textures/vram_compression/import_etc2_astc=true
-textures/vram_compression/import_s3tc_bptc=true
-scaling_3d/mode=0
-anti_aliasing/quality/msaa_3d=0
-anti_aliasing/quality/screen_space_aa=1
-```
-
-### 4. `export_presets.cfg` (Baseline Bảo mật Release & Android API 36 / 16 KB Aligned)
-> **Lưu ý:** Chú ý tuyệt đối `exclude_filter="tools/*,tests/*"` **không chứa dấu cách sau dấu phẩy** để không bị lọt `tests/*` vào bản phát hành. `encrypt_pck` / keystore thực tế điền ở CI environment secrets.
-
-```ini
-[preset.0]
-
-name="Android"
-platform="Android"
-runnable=true
-dedicated_server=false
-custom_features=""
-export_filter="all_resources"
-include_filter=""
-exclude_filter="tools/*,tests/*"
-export_path="builds/android/aoiverse.aab"
-encryption_include_filters=""
-encryption_exclude_filters=""
-encrypt_pck=false
-encrypt_directory=false
-script_export_mode=2
-
-[preset.0.options]
-
-gradle_build/use_gradle_build=true
-gradle_build/export_format=1
-gradle_build/min_sdk=24
-gradle_build/target_sdk=36
-architectures/armeabi-v7a=false
-architectures/arm64-v8a=true
-architectures/x86=false
-architectures/x86_64=false
-textures/vram_compression/import_etc2_astc=true
-textures/vram_compression/import_s3tc_bptc=false
-shader_baker/enabled=true
-
-[preset.1]
-
-name="Windows Desktop"
-platform="Windows Desktop"
-runnable=true
-dedicated_server=false
-custom_features=""
-export_filter="all_resources"
-include_filter=""
-exclude_filter="tools/*,tests/*"
-export_path="builds/windows/aoiverse.exe"
-script_export_mode=2
-
-[preset.1.options]
-
-textures/vram_compression/import_s3tc_bptc=true
-textures/vram_compression/import_etc2_astc=false
-shader_baker/enabled=true
-
-[preset.2]
-
-name="iOS"
-platform="iOS"
-runnable=true
-dedicated_server=false
-custom_features=""
-export_filter="all_resources"
-include_filter=""
-exclude_filter="tools/*,tests/*"
-export_path="builds/ios/aoiverse.ipa"
-script_export_mode=2
-
-[preset.2.options]
-
-textures/vram_compression/import_etc2_astc=true
-textures/vram_compression/import_s3tc_bptc=false
-shader_baker/enabled=true
-```
+| Giai đoạn | Phạm vi Hệ thống & Module Mã | Cổng Kiểm định Bắt buộc (Definition of Done) |
+| :--- | :--- | :--- |
+| **Phase 0: Nền tảng & Khung Thư mục** | Khởi tạo toàn bộ cây thư mục Mục 4, `project.godot`, `export_presets.cfg`, `.gitattributes`, Autoload `App` (`M-16..M-54` khung), `bootstrap/` (`M-50`). | Mở Godot `4.8` 0 lỗi parser; `exclude_filter="tools/*,tests/*"`; đủ toàn bộ cờ Strict Typing; chạy được màn hình Entry + Capability Probe giả lập cả 3 renderer. |
+| **Phase 1: Hạ tầng & Schema Dữ liệu** | `foundation/` (`M-16..M-19`), `data/schemas/` (`M-02`), `tools/data_validator/` (`M-52`), `tests/foundation/` & `tests/data/`. | `JsonCoercion` hoạt động đúng kiểu `int`/`Vector3`; toàn bộ 14 schemas + bộ kiểm tra Cross-Reference + kiểm tra ký tự Tiếng Việt chạy Pass 100% ở chế độ `--headless`. |
+| **Phase 2: Miền Cốt lõi & Pure DI** | `domain/kernel/` (`M-20..M-23`), `application/session/assembly.gd` (`M-41`), `application/persistence/` (`M-43`). | 0 cảnh báo vòng lặp phụ thuộc DAG; `Result` được xử lý 100% nhờ `RETURN_VALUE_DISCARDED = Error`; Save/Load vượt qua bài test mất điện đột ngột (Atomic Rename + Quarantine) và Flush khi Pause. |
+| **Phase 3: Nhân vật, Camera & Bộ Shader** | `assets/` mẫu (`M-09..M-14`), `locomotion` (`M-25`), `player` (`M-29`), `camera` (`M-30`), `visual_effects` (`M-39`). | Scale toàn bộ model `= (1,1,1)`; `camera/anti_clip.gd` chạy 100% bằng `*_into()` 0 allocation; Camera + Nhân vật mượt ở 90Hz/120Hz nhờ Physics Interpolation; Bộ shader biên dịch sạch cả `Forward+`, `Mobile`, `GL Compatibility`. |
+| **Phase 4: Chiến đấu, AI & Kiểm soát Ngân sách** | `attributes` (`M-24`), `combat` (`M-26`), `artificial_intelligence` (`M-31`), `audio` (`M-38`), `tests/combat/` & `benchmarks/`. | 0 allocation mới trong Combat Loop; `Trail3D` không kéo vệt lỗi khi Pool thu hồi; Âm thanh không clipping khi đánh AOE 15 quái; Pass CI Headless Leak Test + Pass Trace thực tế trên máy Android 3–4 GB RAM (`<= 33.3ms`, `<= 150 Draw Calls`). |
+| **Phase 5: Vòng lặp RPG, Kinh tế & Giao diện** | `cultivation` (`M-32`), `inventory` (`M-33`), `economy` (`M-34`), `quest` (`M-35`), `dialogue` (`M-36`), `coordinators` (`M-42`), `view_models` (`M-44`), `user_interface/` (`M-46..M-49`). | Hoàn thành luồng chơi khép kín không lỗi: Đánh quái -> Nhặt đồ -> Trả nhiệm vụ -> Mua/Luyện đan -> Đột phá cảnh giới -> Lưu -> Đổi Slot Save sạch sẽ qua Session Teardown Gate; Chỉnh layout nút cảm ứng hoạt động đúng. |
+| **Phase 6: Thế giới Mở, Thời tiết & Live-Ops** | `navigation` (`M-27`), `world` (`M-28`), `environment` (`M-37`), `cinematics` (`M-40`), `session/population.gd` (`M-41`), `live_operations` (`M-45`). | Streaming đa Cell + `OriginShifting` ở 512m không giật hình, không hỏng AI path, không sai tọa độ Save; Vá `.pck` xác thực thành công chữ ký Ed25519; Flow xóa tài khoản/quyền riêng tư đầy đủ. |
+| **Phase 7: Xuất bản & Kiểm toán Release** | `tools/release_auditor/` (`M-54`), `tools/build_scripts/`, Xuất bản Android AAB, iOS, PC, Web. | `release_auditor` xác nhận gói xuất chứa **0% `tools/*` & `tests/*`**; Base AAB `<= 150MB`; Toàn bộ thư viện `.so` căn lề 16 KB (API 36); Test máy thật 30 phút liên tục không tràn RAM, không văng app. |
 
 ---
 
-## PHẦN G — SCRIPT KHỞI TẠO TOÀN BỘ THƯ MỤC DỰ ÁN (CHẠY 1 LẦN)
-
-> **Hướng dẫn:** Chạy 1 trong 2 script bên dưới tại thư mục gốc mong muốn (hoặc bên trong repo trống) để tạo chính xác 100% cây thư mục chuẩn **AOIVERSE v3.1**. Tuyệt đối **KHÔNG** tạo `.gdignore` trong các thư mục thuộc `res://` vì Godot sẽ bỏ qua tài nguyên; dùng `.gitkeep` cho các thư mục trống trong Git.
-
-### Cách 1: PowerShell (Windows)
-```powershell
-$Root = "aoiverse"
-$Dirs = @(
-    "configuration/graphics", "configuration/telemetry", "configuration/runtime",
-    "data/schemas", "data/registries", "data/catalog/dialogues", "data/balance", "data/world", "data/localization",
-    "assets/actors/hero", "assets/actors/wolf_boss", "assets/actors/elder_npc",
-    "assets/shared_libraries/humanoid_animations",
-    "assets/environment/pine_tree", "assets/environment/ancient_shrine", "assets/environment/cliff_rock",
-    "assets/shaders", "assets/visual_effects/combat", "assets/visual_effects/weather",
-    "assets/audio/bgm", "assets/audio/sfx", "assets/audio/ambient",
-    "assets/fonts", "assets/user_interface",
-    "foundation/interfaces", "foundation/patterns", "foundation/services", "foundation/utilities",
-    "domain/kernel/constants", "domain/kernel/definitions", "domain/kernel/events",
-    "domain/kernel/interfaces", "domain/kernel/value_objects",
-    "domain/systems/attributes", "domain/systems/locomotion", "domain/systems/combat",
-    "domain/systems/navigation", "domain/systems/world",
-    "domain/systems/player/states", "domain/systems/camera/modes",
-    "domain/systems/artificial_intelligence/states",
-    "domain/systems/cultivation", "domain/systems/inventory", "domain/systems/economy",
-    "domain/systems/quest", "domain/systems/dialogue", "domain/systems/environment",
-    "domain/systems/audio", "domain/systems/visual_effects", "domain/systems/cinematics",
-    "application/capabilities", "application/session", "application/coordinators",
-    "application/persistence", "application/live_operations", "application/view_models",
-    "user_interface/common",
-    "user_interface/screens/main_menu", "user_interface/screens/settings",
-    "user_interface/screens/loading", "user_interface/screens/pause",
-    "user_interface/heads_up_display",
-    "user_interface/panels/inventory", "user_interface/panels/cultivation",
-    "user_interface/panels/quest", "user_interface/panels/dialogue",
-    "user_interface/panels/shop_crafting", "user_interface/panels/world_map",
-    "user_interface/widgets",
-    "bootstrap",
-    "tests/foundation", "tests/data", "tests/combat", "tests/integration", "tests/benchmarks",
-    "tools/data_validator", "tools/developer_overlay", "tools/release_auditor",
-    "android/plugins", "builds/android", "builds/windows", "builds/ios"
-)
-
-New-Item -ItemType Directory -Force -Path $Root | Out-Null
-foreach ($d in $Dirs) {
-    $full = Join-Path $Root $d
-    New-Item -ItemType Directory -Force -Path $full | Out-Null
-    $keep = Join-Path $full ".gitkeep"
-    if (-not (Test-Path $keep)) { New-Item -ItemType File -Force -Path $keep | Out-Null }
-}
-Write-Host "AOIVERSE workspace created successfully ($($Dirs.Count) directories)." -ForegroundColor Green
-```
-
-### Cách 2: Bash (macOS / Linux / Git Bash)
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-ROOT="aoiverse"
-DIRS=(
-  "configuration/graphics" "configuration/telemetry" "configuration/runtime"
-  "data/schemas" "data/registries" "data/catalog/dialogues" "data/balance" "data/world" "data/localization"
-  "assets/actors/hero" "assets/actors/wolf_boss" "assets/actors/elder_npc"
-  "assets/shared_libraries/humanoid_animations"
-  "assets/environment/pine_tree" "assets/environment/ancient_shrine" "assets/environment/cliff_rock"
-  "assets/shaders" "assets/visual_effects/combat" "assets/visual_effects/weather"
-  "assets/audio/bgm" "assets/audio/sfx" "assets/audio/ambient"
-  "assets/fonts" "assets/user_interface"
-  "foundation/interfaces" "foundation/patterns" "foundation/services" "foundation/utilities"
-  "domain/kernel/constants" "domain/kernel/definitions" "domain/kernel/events"
-  "domain/kernel/interfaces" "domain/kernel/value_objects"
-  "domain/systems/attributes" "domain/systems/locomotion" "domain/systems/combat"
-  "domain/systems/navigation" "domain/systems/world"
-  "domain/systems/player/states" "domain/systems/camera/modes"
-  "domain/systems/artificial_intelligence/states"
-  "domain/systems/cultivation" "domain/systems/inventory" "domain/systems/economy"
-  "domain/systems/quest" "domain/systems/dialogue" "domain/systems/environment"
-  "domain/systems/audio" "domain/systems/visual_effects" "domain/systems/cinematics"
-  "application/capabilities" "application/session" "application/coordinators"
-  "application/persistence" "application/live_operations" "application/view_models"
-  "user_interface/common"
-  "user_interface/screens/main_menu" "user_interface/screens/settings"
-  "user_interface/screens/loading" "user_interface/screens/pause"
-  "user_interface/heads_up_display"
-  "user_interface/panels/inventory" "user_interface/panels/cultivation"
-  "user_interface/panels/quest" "user_interface/panels/dialogue"
-  "user_interface/panels/shop_crafting" "user_interface/panels/world_map"
-  "user_interface/widgets"
-  "bootstrap"
-  "tests/foundation" "tests/data" "tests/combat" "tests/integration" "tests/benchmarks"
-  "tools/data_validator" "tools/developer_overlay" "tools/release_auditor"
-  "android/plugins" "builds/android" "builds/windows" "builds/ios"
-)
-
-mkdir -p "$ROOT"
-for d in "${DIRS[@]}"; do
-  mkdir -p "$ROOT/$d"
-  touch "$ROOT/$d/.gitkeep"
-done
-echo "AOIVERSE workspace created successfully (${#DIRS[@]} directories)."
-```
+### Quy tắc Điều phối AI giữa các Tài liệu (`DOC-01` -> `DOC-02` -> `DOC-03`)
+* Khi bạn giao cho AI **tạo thư mục**: chỉ cần đưa **BẢN 1 (`DOC-01`)**.
+* Khi bạn giao cho AI **viết code bất kỳ module nào** (ví dụ `M-26 Combat` hoặc `M-43 Persistence`): bạn đưa **BẢN 1 (`DOC-01`)** + phần đặc tả module đó trong **BẢN 2 (`DOC-02`)** -> AI sẽ tạo đúng đường dẫn, đúng tên file, đúng chữ ký hàm, đúng Dependency Injection và khớp 100% với code của các AI khác đang viết các module còn lại.
+* Khi bạn giao cho AI **tạo dữ liệu `.json`, `.csv`, `.po`, `.tscn`, `.cfg`**: bạn đưa **BẢN 1 (`DOC-01`)** + **BẢN 3 (`DOC-03`)**.
