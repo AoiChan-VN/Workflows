@@ -18,31 +18,31 @@
 ## Danh sach Parts & GitHub Raw URLs
 | Part | Categories | Size (KB) | Lines | Entries | SHA-256 | URL |
 | :--- | :--- | ---: | ---: | ---: | :--- | :--- |
-| `bundle_01.md` | Config/Specs/Data | 52.6 | 1783 | 1 | `0ca001d23f20` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_01.md |
-| `bundle_02.md` | Config/Specs/Data | 50.1 | 1783 | 1 | `47fd830b0c2a` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_02.md |
-| `bundle_03.md` | Config/Specs/Data, Core/Commands | 43.3 | 1481 | 7 | `e5c883f933c5` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_03.md |
-| `bundle_04.md` | Core/Commands | 54.7 | 1581 | 2 | `22c30e1e2d9d` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_04.md |
-| `bundle_05.md` | Core/Commands, Scenes/Resources | 44.6 | 1257 | 4 | `f77967449d04` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_05.md |
-| `bundle_06.md` | Scenes/Resources | 29.1 | 984 | 4 | `135d6d62edc0` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_06.md |
-| `bundle_07.md` | Scenes/Resources | 51.2 | 1764 | 5 | `21e37731ea45` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_07.md |
-| `bundle_08.md` | Scenes/Resources | 32.4 | 1148 | 4 | `e6d5bdc8b341` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_08.md |
-| `bundle_09.md` | Tools/Tests | 29.0 | 922 | 3 | `4a7d884538a8` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_09.md |
+| `bundle_01.md` | Config/Specs/Data | 52.6 | 1783 | 1 | `0ca001d23f20` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_01.md |
+| `bundle_02.md` | Config/Specs/Data | 50.1 | 1783 | 1 | `47fd830b0c2a` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_02.md |
+| `bundle_03.md` | Config/Specs/Data, Core/Commands | 43.3 | 1481 | 7 | `e5c883f933c5` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_03.md |
+| `bundle_04.md` | Core/Commands | 54.7 | 1581 | 2 | `22c30e1e2d9d` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_04.md |
+| `bundle_05.md` | Core/Commands, Scenes/Resources | 44.6 | 1257 | 4 | `f77967449d04` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_05.md |
+| `bundle_06.md` | Scenes/Resources | 29.1 | 984 | 4 | `135d6d62edc0` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_06.md |
+| `bundle_07.md` | Scenes/Resources | 51.2 | 1764 | 5 | `21e37731ea45` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_07.md |
+| `bundle_08.md` | Scenes/Resources | 32.4 | 1148 | 4 | `e6d5bdc8b341` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_08.md |
+| `bundle_09.md` | Tools/Tests | 29.0 | 922 | 3 | `4a7d884538a8` | https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_09.md |
 
 ## Lo doc khuyen nghi (3 link/luot)
 ### Batch 1 (Parts 1–3)
-- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_01.md
-- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_02.md
-- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_03.md
+- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_01.md
+- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_02.md
+- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_03.md
 
 ### Batch 2 (Parts 4–6)
-- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_04.md
-- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_05.md
-- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_06.md
+- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_04.md
+- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_05.md
+- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_06.md
 
 ### Batch 3 (Parts 7–9)
-- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_07.md
-- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_08.md
-- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/bundle_09.md
+- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_07.md
+- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_08.md
+- https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_09.md
 
 ## Bang doi chieu tat ca file nguon (29 files)
 | File | Tier | Size (B) | Lines | Chunks | SHA-256 | Parts |
@@ -115,7 +115,7 @@ tools/bundle_for_ai_editor.gd
 
 ## Mau prompt dan cho AI
 ```text
-Hay doc https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/ai_bundles/00_MANIFEST.md truoc, sau do doc lan luot tung Batch URL raw va xac nhan END_OF_PART cua moi file truoc khi bat dau code.
+Hay doc https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/00_MANIFEST.md truoc, sau do doc lan luot tung Batch URL raw va xac nhan END_OF_PART cua moi file truoc khi bat dau code.
 ```
 
 <!-- END_OF_MANIFEST | FILES: 29 | PARTS: 9 -->
