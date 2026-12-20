@@ -1,725 +1,415 @@
-# AI Bundle Part 3/5
-> File: `bundle_03.md` | Next: https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main/bundle_04.md
-> Generated: 2026-12-20 15:50:41 UTC | Engine: Godot 4.8-stable (official)
+# AI Bundle Part 3/3
+> File: `bundle_03.md` | Next: NONE
+> Generated: 2026-12-20 16:44:38 UTC | Engine: Godot 4.8-stable (official)
 > Integrity: Verify the final line `END_OF_PART` below before proceeding.
 
 ---
-## FILE: `res://tools/ai_bundler_export.gd` [CHUNK 2/2]
-- lines: 1103 | bytes: 40367 | sha256: `7c70aea23cbc`
+## FILE: `res://tools/project_bootstrap.gd` [CHUNK 2/2]
+- lines: 718 | bytes: 38273 | sha256: `d5c2abaae2fc`
 
 ````gdscript
-				if epath.begins_with("res://") and not FileAccess.file_exists(epath):
-					_add_error(res_path, "Broken ExtResource path: %s" % epath)
-		elif t.begins_with("[node "):
-			_commit_scene_node(nodes, current_node)
-			var mn: RegExMatch = rx_name.search(t)
-			var mt: RegExMatch = rx_type.search(t)
-			var mp: RegExMatch = rx_parent.search(t)
-			var node_name: String = mn.get_string(1) if mn != null else "?"
-			var node_type: String = mt.get_string(1) if mt != null else "Instance"
-			var parent_attr: String = mp.get_string(1) if mp != null else ""
-			var full_path: String = "." if parent_attr == "" else (node_name if parent_attr == "." else parent_attr + "/" + node_name)
-			current_node = {
-				"path": full_path,
-				"type": node_type,
-				"unique": false,
-				"visible": true,
-				"process_mode": -1,
-				"update_mode": -1,
-				"script": "",
-			}
-		elif t.begins_with("[connection "):
-			_commit_scene_node(nodes, current_node)
-			current_node = {}
-			var mc: RegExMatch = rx_conn.search(t)
-			if mc != null:
-				connections.append("`%s.%s` -> `%s.%s()`" % [mc.get_string(2), mc.get_string(1), mc.get_string(3), mc.get_string(4)])
-		elif t.begins_with("["):
-			_commit_scene_node(nodes, current_node)
-			current_node = {}
-		elif not current_node.is_empty():
-			if t == "unique_name_in_owner = true":
-				current_node["unique"] = true
-			elif t == "visible = false":
-				current_node["visible"] = false
-			elif t.begins_with("script ="):
-				var ms: RegExMatch = rx_script.search(t)
-				if ms != null:
-					var sid: String = ms.get_string(1)
-					current_node["script"] = str(ext_resources.get(sid, sid))
-			else:
-				var mpm: RegExMatch = rx_pm.search(t)
-				if mpm != null:
-					current_node["process_mode"] = int(mpm.get_string(1))
-				var mum: RegExMatch = rx_um.search(t)
-				if mum != null:
-					current_node["update_mode"] = int(mum.get_string(1))
-
-	_commit_scene_node(nodes, current_node)
-
-	for n in nodes:
-		var flags: Array[String] = []
-		var npath: String = str(n["path"])
-		if bool(n["unique"]):
-			flags.append("%unique")
-		if not bool(n["visible"]):
-			flags.append("hidden")
-		var pm: int = int(n["process_mode"])
-		if pm >= 0:
-			var pm_label: String = str(PROCESS_MODE_NAMES.get(pm, str(pm)))
-			flags.append("process=%s(%d)" % [pm_label, pm])
-			if pm == 4:
-				_add_warn(res_path, "Node '%s' has process_mode=DISABLED(4) (hidden=%s). Confirm intentional." % [npath, str(not bool(n["visible"]))])
-		var um: int = int(n["update_mode"])
-		if um >= 0:
-			var um_label: String = str(UPDATE_MODE_NAMES.get(um, str(um)))
-			flags.append("rt_update=%s(%d)" % [um_label, um])
-			if um == 4:
-				_add_warn(res_path, "SubViewport '%s' uses render_target_update_mode=ALWAYS(4). Consider WHEN_VISIBLE(2)." % npath)
-		var sc: String = str(n["script"])
-		if not sc.is_empty():
-			flags.append("script=%s" % sc)
-
-		var flag_suffix: String = (" — " + ", ".join(flags)) if not flags.is_empty() else ""
-		_scene_index_lines.append("- `%s` (%s)%s" % [npath, str(n["type"]), flag_suffix])
-
-	if not connections.is_empty():
-		_scene_index_lines.append("- **Connections:** " + "; ".join(connections))
-	_scene_index_lines.append("")
-
-
-func _commit_scene_node(nodes: Array[Dictionary], current_node: Dictionary) -> void:
-	if not current_node.is_empty():
-		nodes.append(current_node)
-
-
-func _audit_gdscript(res_path: String, rel_path: String, text: String) -> void:
-	var lines: PackedStringArray = text.split("\n", true)
-	var max_lines_warn: int = int(_cfg.get("max_script_lines_warn", 500))
-	if lines.size() > max_lines_warn:
-		_add_warn(res_path, "Large script (%d lines > %d). Consider splitting responsibilities." % [lines.size(), max_lines_warn])
-
-	var rx_class := RegEx.new()
-	var rx_triple := RegEx.new()
-	var rx_deep_node := RegEx.new()
-	var rx_res_ref := RegEx.new()
-
-	rx_class.compile("^\\s*class_name\\s+([A-Za-z_][A-Za-z0-9_]*)")
-	rx_triple.compile("^\\s*\"\"\"")
-	rx_deep_node.compile("\\bget_node(?:_or_null)?\\s*\\(\\s*[\"']([^\"']+)[\"']\\s*\\)|\\$(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_/]+))")
-	rx_res_ref.compile("res://[A-Za-z0-9_./\\-]+")
-
-	var is_self: bool = (rel_path == "tools/ai_bundle_exporter.gd")
-	var deep_path_hits: int = 0
-
-	for i in range(lines.size()):
-		var line: String = lines[i]
-		var trimmed: String = line.strip_edges()
-
-		var mc: RegExMatch = rx_class.search(line)
-		if mc != null:
-			var cname: String = mc.get_string(1)
-			if _class_name_map.has(cname):
-				_add_error(res_path, "Duplicate class_name '%s' (also in %s)." % [cname, str(_class_name_map[cname])])
-			else:
-				_class_name_map[cname] = res_path
-
-		if is_self or trimmed.begins_with("#"):
-			continue
-
-		if rx_triple.search(line) != null:
-			_add_warn(res_path, "Line %d: Standalone triple-quote block (Godot 4.8 warns on string-literal comments; use '#')." % (i + 1))
-		if line.contains("auto_font_size") or line.contains("min_font_size") or line.contains("max_font_size"):
-			_add_error(res_path, "Line %d: Beta-1 font property name! Use resize_font_to_fit / minimum_font_size / maximum_font_size." % (i + 1))
-		if line.contains("OS.alert("):
-			_add_warn(res_path, "Line %d: OS.alert() blocks on Android in Godot 4.8. Use toast.tscn / popup.tscn." % (i + 1))
-		if line.contains(".set_script("):
-			_add_warn(res_path, "Line %d: Runtime set_script() discouraged in v2.0. Attach scripts directly in .tscn." % (i + 1))
-
-		for mn in rx_deep_node.search_all(line):
-			var found_path: String = ""
-			for g in range(1, 5):
-				var gv: String = mn.get_string(g)
-				if not gv.is_empty():
-					found_path = gv
-					break
-			if found_path.contains("/") and not found_path.begins_with("%"):
-				deep_path_hits += 1
-				if deep_path_hits <= 3:
-					_add_warn(res_path, "Line %d: Hardcoded deep NodePath '%s'. Prefer %%UniqueName or @export Node." % [i + 1, found_path])
-
-		for mr in rx_res_ref.search_all(line):
-			var rpath: String = mr.get_string(0).trim_suffix(".").trim_suffix(",")
-			if rpath.begins_with("res://__generated__/"):
-				continue
-			if not FileAccess.file_exists(rpath) and not DirAccess.dir_exists_absolute(rpath):
-				_add_warn(res_path, "Line %d: Referenced path not found on disk: %s" % [i + 1, rpath])
-
-	if deep_path_hits > 3:
-		_add_warn(res_path, "...and %d more hardcoded deep NodePath(s)." % (deep_path_hits - 3))
-
-
-func _audit_secrets(res_path: String, text: String) -> void:
-	if res_path == "res://tools/ai_bundle_exporter.gd":
-		return
-	# Split prefixes so this file never triggers its own scanner.
-	var patterns: Array[String] = [
-		"gh" + "p_[A-Za-z0-9]{20,}",
-		"github_" + "pat_[A-Za-z0-9_]{20,}",
-		"AIza" + "Sy[A-Za-z0-9_\\-]{20,}",
-		"sk" + "-[A-Za-z0-9_\\-]{20,}",
-		"AK" + "IA[0-9A-Z]{16}",
-		"-----BEGIN [A-Z ]*PRIVATE " + "KEY-----",
+		"- **`OS." + "alert()` on Android (`GH-120800`):** Blocking call — use non-blocking `toast.tscn` / `popup.tscn` overlays instead.",
+		"- **Export options (`GH-120721`):** Options without `PROPERTY_USAGE_STORAGE` are no longer saved.",
+		"- **`LookAtModifier3D.is_interpolating()` (`GH-121391`):** Fixed inverted return value from earlier versions.",
+		"- **Release export debugging (`GH-122213`):** Local debugger fails on release exports; always test with debug exports.",
+		"- **Editor tools/plugins (`GH-113051`):** `ScriptEditor` now inherits `EditorDock`; avoid deprecated `get_editor_main_screen()` APIs.",
+		"- **Networking (`GH-120725`):** `mbedTLS 4.1.0` / PSA Crypto — re-test any TLS endpoints if added later.",
+		"",
+		"## 2. Modern Godot 4.8 Features to Leverage",
+		"- **`Tree` sticky foldable items (`GH-115697`):** Use in `hierarchy.tscn` so expanded parent headers stay pinned while scrolling.",
+		"- **`FuzzySearch` (native class):** Use in `palette.tscn` and `asset_browser.tscn` instead of bespoke fuzzy matchers.",
+		"- **`TabBar` `tab_sizing` (`GH-113385`):** Cleaner responsive dock/properties tabs.",
+		"- **Non-allocating physics space queries:** Reuse query parameters/results during continuous gizmo/ray picking.",
+		"- **Rendering portability:**",
+		"  - Decals now render in `Compatibility` renderer; sky shader `SCREEN_UV` bug is fixed (`GH-121676`).",
+		"  - If writing depth/NDC shaders across renderers, guard with `#if CURRENT_RENDERER == RENDERER_COMPATIBILITY` (`[-1, 1]` vs `[0, 1]` Z-range).",
+		"  - `hint_normal_roughness_texture` is Forward+ only (unavailable in Mobile and Compatibility).",
+		"  - Optional 4.8 optimizations: `rendering/textures/streaming/enabled` (`StreamedTexture2D`, 512 MB default budget) and `rendering/lights_and_shadows/contact_shadow/enabled` (verify support on target renderer).",
+		"- **`Theme` UI sound events (`GH-111455`):** Optional subtle feedback via central Theme.",
+		"",
+		"## 3. GDScript Style & Quality Rules",
+		"- Strict typing everywhere; never write `var x := dict.get(\"k\")` without an explicit type.",
+		"- Target `<= 500` lines per `.gd` file; extract focused helpers/commands early.",
+		"- Connect signals via `Callable`; disconnect autoload listeners in `_exit_tree()` on transient nodes.",
+		"- Use `snake_case` files/vars/funcs, `PascalCase` classes/nodes, `_snake_case` privates, `UPPER_SNAKE_CASE` constants, past-tense `snake_case` signals.",
+		"- Do not shadow built-ins (`str`, `len`, `hash`, `range`, `type`, `print`).",
 	]
-	var compiled: Array[RegEx] = []
-	for p in patterns:
-		var rx := RegEx.new()
-		if rx.compile(p) == OK:
-			compiled.append(rx)
-
-	var lines: PackedStringArray = text.split("\n", true)
-	for i in range(lines.size()):
-		for rx in compiled:
-			if rx.search(lines[i]) != null:
-				_add_error(res_path, "Line %d: Possible secret/token detected (value redacted)." % (i + 1))
+	return "\n".join(lines) + "\n"
 
 
-func _build_audit_markdown(project_meta: Dictionary, source_count: int) -> String:
-	var out: Array[String] = []
-	out.append("# Static Project Audit Report (Auto-Generated)")
-	out.append("")
-	out.append("- **Project:** `%s`" % str(project_meta.get("name", "(unnamed)")))
-	out.append("- **Source files scanned:** %d" % source_count)
-	out.append("- **Rendering method:** `%s` (mobile: `%s`)" % [
-		str(project_meta.get("rendering_method", "(default)")),
-		str(project_meta.get("rendering_method_mobile", "(default)")),
-	])
-	out.append("- **Features:** `%s`" % str(project_meta.get("features", "(unset)")))
-	out.append("- **Main scene:** `%s`" % str(project_meta.get("main_scene", "(unset)")))
-	out.append("- **3D Physics engine:** `%s`" % str(project_meta.get("physics_engine_3d", "(default)")))
-	out.append("- **Errors:** %d | **Warnings:** %d" % [_audit_errors.size(), _audit_warns.size()])
-	out.append("")
-	out.append("## Errors")
-	if _audit_errors.is_empty():
-		out.append("- None.")
-	else:
-		for e in _audit_errors:
-			out.append("- [ERROR] %s" % e)
-	out.append("")
-	out.append("## Warnings")
-	if _audit_warns.is_empty():
-		out.append("- None.")
-	else:
-		for w in _audit_warns:
-			out.append("- [WARN] %s" % w)
-	if not _audit_info.is_empty():
-		out.append("")
-		out.append("## Info")
-		for info_line in _audit_info:
-			out.append("- [INFO] %s" % info_line)
-	return "\n".join(out) + "\n"
-
-
-func _build_scene_index_markdown() -> String:
-	var out: Array[String] = []
-	out.append("# Verified Scene Tree Index (Auto-Generated from `.tscn`)")
-	out.append("")
-	out.append("> Source of truth for exact NodePaths, `%UniqueName`, `process_mode`, `render_target_update_mode`, scripts, and signal connections.")
-	out.append("")
-	if _scene_index_lines.is_empty():
-		out.append("_No `.tscn` files found._")
-	else:
-		out.append_array(_scene_index_lines)
-	return "\n".join(out)
-
-
-# ---------------- Byte-Safe Packer ----------------
-
-func _compute_worst_case_part_overhead(base_raw_url: String, max_part_bytes: int, generated_at: String, engine_ver: String) -> int:
-	var dummy_header: String = (
-		"# AI Bundle Part 9999/9999\n"
-		+ "> File: `bundle_9999.md` | Next: %s/bundle_9999.md\n"
-		+ "> Generated: %s | Engine: Godot %s\n"
-		+ "> Integrity: Verify the final line `END_OF_PART` below before proceeding.\n\n"
-	) % [base_raw_url, generated_at, engine_ver]
-	var dummy_footer: String = (
-		"<!-- END_OF_PART: bundle_9999.md | PART: 9999/9999 | BYTES: %d/%d | ENTRIES: 999 | NEXT: bundle_9999.md -->\n"
-	) % [max_part_bytes, max_part_bytes]
-	return dummy_header.to_utf8_buffer().size() + dummy_footer.to_utf8_buffer().size() + 64
-
-
-func _format_entry_wrapper_parts(entry: Dictionary, chunk_idx: int, chunk_total: int) -> Dictionary:
-	var chunk_label: String = ""
-	if chunk_total > 1:
-		chunk_label = " [CHUNK %d/%d]" % [chunk_idx, chunk_total]
-	var header: String = (
-		"---\n"
-		+ "## FILE: `%s`%s\n"
-		+ "- lines: %d | bytes: %d | sha256: `%s`\n\n"
-		+ "%s%s\n"
-	) % [
-		str(entry["res_path"]),
-		chunk_label,
-		int(entry["lines"]),
-		int(entry["bytes"]),
-		str(entry["sha12"]),
-		str(entry["fence"]),
-		str(entry["lang"]),
+func _doc_05_mobile_input() -> String:
+	var lines: Array[String] = [
+		"# 05 — Mobile, Touch, Safe Area & Multi-Device Input",
+		"",
+		"## 1. GestureArbitrator (`res://src/input/gesture_arbitrator.gd`)",
+		"- Track active touch indices in a dictionary (`touch_id -> Vector2`).",
+		"- **Filter emulated mouse events:** ignore mouse events where `event.device == InputEvent.DEVICE_ID_EMULATION` (`-1`) while touch gestures are active so single drags never double-apply.",
+		"- Arbitration states: `IDLE` -> `PENDING_TAP` -> `ORBIT_1F` | `PAN_2F` | `PINCH_ZOOM_2F` | `GIZMO_DRAG`.",
+		"- Gizmo handle hits always take priority over camera orbit inside the viewport.",
+		"- Do **not** add duplicate-touch-press suppression hacks — Godot 4.8 fixed duplicate button press firing (`GH-120864`).",
+		"",
+		"## 2. Native Godot 4.8 Touch Controls",
+		"- Godot 4.8 includes built-in touch support for `TextEdit`, `CodeEdit`, `TabBar`, and `PopupMenu` — prefer native controls over custom touch wrappers.",
+		"- Enforce `custom_minimum_size >= Vector2(44, 44)` on primary mobile action buttons (`touch_min_px`).",
+		"",
+		"## 3. Android Safe Area & Display Cutouts",
+		"- Use Godot 4.8's screen-aware APIs: `DisplayServer.get_display_safe_area(screen)` and `DisplayServer.get_display_cutouts(screen)` (pass current window screen index).",
+		"- Apply insets on `%SafeAreaMargin` in `workspace.tscn` whenever window size or orientation changes (`get_viewport().size_changed`).",
+		"- Keep background fill edge-to-edge behind notches/bars; inset interactive chrome only.",
+		"- Use Godot 4.8's integrated Android SDK Manager when setting up export templates.",
+		"",
+		"## 4. Control Quirks to Handle Correctly",
+		"- **`PopupMenu` checkable items:** `hide_on_checkable_item_selection` defaults to `true`. Set to `false` when multi-selecting toggles and flip check state inside `id_pressed`.",
+		"- **`OptionButton` two-way sync:** Setting `option_button.selected = idx` does **not** emit `item_selected` (safe for state->UI sync without feedback loops).",
+		"- **`Balloon` focus navigation (`GH-120631`):** Test D-pad/keyboard traversal across docks whenever layout changes.",
+		"- **`Alt+Enter` fullscreen:** Handled natively by `ui_toggle_fullscreen` (`display/window/size/enable_toggle_fullscreen_shortcut`); do not duplicate.",
 	]
-	var footer: String = "\n%s\n\n" % str(entry["fence"])
-	return {"header": header, "footer": footer}
+	return "\n".join(lines) + "\n"
 
 
-func _pack_entries(all_entries: Array[Dictionary], content_budget: int, min_chunk_payload: int) -> Array[Dictionary]:
-	var parts: Array[Dictionary] = []
-	var curr_body: String = ""
-	var curr_bytes: int = 0
-	var curr_items: Array[Dictionary] = []
-
-	for entry in all_entries:
-		var whole_wrap: Dictionary = _format_entry_wrapper_parts(entry, 1, 1)
-		var whole_text: String = str(whole_wrap["header"]) + str(entry["text"]) + str(whole_wrap["footer"])
-		var whole_bytes: int = whole_text.to_utf8_buffer().size()
-
-		# Case 1: Fits whole in current part
-		if curr_bytes + whole_bytes <= content_budget:
-			curr_body += whole_text
-			curr_bytes += whole_bytes
-			curr_items.append({
-				"rel_path": entry["rel_path"],
-				"chunk_idx": 1,
-				"chunk_total": 1,
-				"lines": entry["lines"],
-				"bytes": entry["bytes"],
-				"sha12": entry["sha12"],
-			})
-			continue
-
-		# Case 2: Fits whole in a fresh part (avoid unnecessary splitting)
-		if whole_bytes <= content_budget:
-			if not curr_items.is_empty():
-				parts.append({"body": curr_body, "items": curr_items.duplicate()})
-				curr_body = ""
-				curr_bytes = 0
-				curr_items.clear()
-			curr_body += whole_text
-			curr_bytes += whole_bytes
-			curr_items.append({
-				"rel_path": entry["rel_path"],
-				"chunk_idx": 1,
-				"chunk_total": 1,
-				"lines": entry["lines"],
-				"bytes": entry["bytes"],
-				"sha12": entry["sha12"],
-			})
-			continue
-
-		# Case 3: Must split into chunks using worst-case [CHUNK 999/999] wrapper size
-		var worst_wrap: Dictionary = _format_entry_wrapper_parts(entry, 999, 999)
-		var wrap_bytes: int = str(worst_wrap["header"]).to_utf8_buffer().size() + str(worst_wrap["footer"]).to_utf8_buffer().size()
-
-		var chunks: Array[String] = []
-		var remaining_text: String = str(entry["text"])
-		var available: int = content_budget - curr_bytes - wrap_bytes
-
-		if available < min_chunk_payload and not curr_items.is_empty():
-			parts.append({"body": curr_body, "items": curr_items.duplicate()})
-			curr_body = ""
-			curr_bytes = 0
-			curr_items.clear()
-			available = content_budget - wrap_bytes
-
-		var full_chunk_cap: int = content_budget - wrap_bytes
-		if full_chunk_cap < 512:
-			push_error("[AIBundle] File wrapper too large for part budget: %s" % str(entry["rel_path"]))
-			continue
-
-		var first_cap: int = mini(full_chunk_cap, maxi(available, 0))
-		if first_cap >= min_chunk_payload and first_cap < full_chunk_cap:
-			var split_res: Dictionary = _take_prefix_by_bytes(remaining_text, first_cap)
-			chunks.append(str(split_res["head"]))
-			remaining_text = str(split_res["tail"])
-
-		while not remaining_text.is_empty():
-			var res2: Dictionary = _take_prefix_by_bytes(remaining_text, full_chunk_cap)
-			chunks.append(str(res2["head"]))
-			remaining_text = str(res2["tail"])
-
-		var chunk_total: int = chunks.size()
-		for ci in range(chunk_total):
-			var c_text: String = chunks[ci]
-			var wrap: Dictionary = _format_entry_wrapper_parts(entry, ci + 1, chunk_total)
-			var block: String = str(wrap["header"]) + c_text + str(wrap["footer"])
-			var block_bytes: int = block.to_utf8_buffer().size()
-
-			if curr_bytes + block_bytes > content_budget and not curr_items.is_empty():
-				parts.append({"body": curr_body, "items": curr_items.duplicate()})
-				curr_body = ""
-				curr_bytes = 0
-				curr_items.clear()
-
-			curr_body += block
-			curr_bytes += block_bytes
-			curr_items.append({
-				"rel_path": entry["rel_path"],
-				"chunk_idx": ci + 1,
-				"chunk_total": chunk_total,
-				"lines": entry["lines"],
-				"bytes": entry["bytes"],
-				"sha12": entry["sha12"],
-			})
-
-	if not curr_items.is_empty():
-		parts.append({"body": curr_body, "items": curr_items.duplicate()})
-
-	return parts
+func _doc_06_risk_register(renderer_label: String) -> String:
+	var lines: Array[String] = [
+		"# 06 — Risk Register & Legacy Defect Elimination",
+		"",
+		"| ID | Legacy Failure / Hidden Risk | Mitigation in v2.0 | Detection Gate |",
+		"| :--- | :--- | :--- | :--- |",
+		"| R-01 | Bundles 50-54.7 KB truncated by web reader | Hard `%d B` UTF-8 cap + 2-pass build |" % MAX_PART_BYTES + " Disk size & `END_OF_PART` verify |",
+		"| R-02 | Duplicate `_bundle/project_bundle.md` snapshot | Auto-exclude `_bundle/`, `ai_bundles/`, `ai_export/` | Exporter dir filter |",
+		"| R-03 | `Next:` URL pointed to `ai_bundles/` vs root | Single `base_raw_url` in `ai_bundle_config.json` | Single generator source |",
+		"| R-04 | Spec said `Mobile`, project ran `GL Compatibility` | Lock `%s` (`%s`) across all files |" % [TARGET_RENDERER, renderer_label] + " Auditor ERROR on mismatch |",
+		"| R-05 | Missing `[autoload]` & `run/main_scene` | Explicit M1/M2 contract in `project.godot` | Auditor WARN/ERROR |",
+		"| R-06 | `Tooltip` path drift (`Body/` vs `Margin/Content/`) | 100% `%UniqueName` + live `scene_index.md` | Auditor flags deep `get_node` |",
+		"| R-07 | Monolithic 32.7 KB `properties.tscn` | Split lazy sub-panels in `scenes/ui/properties/` | Target `< 12 KB` per `.tscn` |",
+		"| R-08 | `SubViewport` `UPDATE_ALWAYS (4)` wasted battery | Default `UPDATE_WHEN_VISIBLE (2)` | Auditor flags `ALWAYS (4)` |",
+		"| R-09 | `Compass` & `TouchPad` stuck `process_mode = 4` | Sync `visible` + `process_mode` in code | Auditor flags `DISABLED (4)` |",
+		"| R-10 | Runtime `set_script()` hack from old spec | Attach scripts directly in `.tscn` from Day 1 | Ban `." + "set_script(` in audit |",
+		"| R-11 | Beta-1 `auto" + "_font_size` API crash in 4.8-stable | Use `resize_font_to_fit`, `minimum_font_size`, `maximum_font_size` | Code review / audit regex |",
+		"| R-12 | Godot 4.8 `\"\"\"` comment warning / inner-class bug | `#` comments only; flat inheritance | Auditor regex + compiler |",
+		"| R-13 | `OS." + "alert()` freezes Android UI thread | Non-blocking `toast.tscn` / `popup.tscn` | Ban `OS." + "alert(` in UI code |",
+		"| R-14 | Double touch/emulated mouse drags | Filter `DEVICE_ID_EMULATION (-1)` in `GestureArbitrator` | Unit/device touch test |",
+		"| R-15 | Depth/sky shader Z-range bug across renderers | Use `CURRENT_RENDERER == RENDERER_COMPATIBILITY` guard | Shader review on switch |",
+		"| R-16 | Secret/token leak to public GitHub repo | `.gitignore` + secret prefix scanner | Auditor ERROR (redacted) |",
+	]
+	return "\n".join(lines) + "\n"
 
 
-func _take_prefix_by_bytes(text: String, max_bytes: int) -> Dictionary:
-	var total_bytes: int = text.to_utf8_buffer().size()
-	if total_bytes <= max_bytes:
-		return {"head": text, "tail": ""}
-
-	var lines: PackedStringArray = text.split("\n", true)
-	var head_lines: PackedStringArray = []
-	var used_bytes: int = 0
-	var idx: int = 0
-
-	while idx < lines.size():
-		var line: String = lines[idx]
-		var sep_bytes: int = 1 if not head_lines.is_empty() else 0
-		var line_bytes: int = line.to_utf8_buffer().size()
-
-		if used_bytes + sep_bytes + line_bytes <= max_bytes:
-			head_lines.append(line)
-			used_bytes += sep_bytes + line_bytes
-			idx += 1
-		else:
-			if head_lines.is_empty():
-				# Single huge line exceeds max_bytes -> split safely by UTF-8 char boundary
-				var piece: Dictionary = _split_single_line_utf8(line, max_bytes)
-				var tail_arr: PackedStringArray = [str(piece["tail"])]
-				for j in range(idx + 1, lines.size()):
-					tail_arr.append(lines[j])
-				return {"head": str(piece["head"]), "tail": "\n".join(tail_arr)}
-			break
-
-	var remain_lines: PackedStringArray = []
-	for j in range(idx, lines.size()):
-		remain_lines.append(lines[j])
-	return {"head": "\n".join(head_lines), "tail": "\n".join(remain_lines)}
-
-
-func _split_single_line_utf8(line: String, max_bytes: int) -> Dictionary:
-	var buf: String = ""
-	var used: int = 0
-	var cut_idx: int = 0
-	for i in range(line.length()):
-		var ch: String = line.substr(i, 1)
-		var cb: int = ch.to_utf8_buffer().size()
-		if used + cb > max_bytes and not buf.is_empty():
-			break
-		buf += ch
-		used += cb
-		cut_idx = i + 1
-	return {"head": buf, "tail": line.substr(cut_idx)}
+func _doc_07_roadmap() -> String:
+	var lines: Array[String] = [
+		"# 07 — Implementation Roadmap & Definition of Done",
+		"",
+		"## M0 — Foundation & Verified Context (Current)",
+		"- [x] Folder skeleton, docs `00..08`, starter `database.sql` (10 tables), `design_tokens.json`, `.gitignore`.",
+		"- [ ] Set `project.godot` renderer = `%s` (desktop + mobile) and Jolt Physics 3D." % TARGET_RENDERER,
+		"- [ ] Run `ai_bundle_exporter.gd` -> `Verified: YES`, push `ai_export/`.",
+		"",
+		"## M1 — Core Engine Layer (Headless-Testable)",
+		"- Implement `event_bus.gd`, `state_store.gd`, `undoable_command.gd`, `command_bus.gd`, `scene_document.gd`.",
+		"- Register autoloads in `project.godot` (`EventBus`, `StateStore`, `CommandBus`, `PersistenceService` stub).",
+		"- Write `res://tests/` unit tests for execute, undo, redo, validation failure rollback, and coalescing.",
+		"- **DoD:** Zero compiler warnings, `ERRORS: 0`, core tests pass headless.",
+		"",
+		"## M2 — Design System & Workspace Shell",
+		"- Implement `theme_builder.gd` (reads `design_tokens.json`), `icon_registry.gd` (SVG only, zero emoji).",
+		"- Build `workspace.tscn` (set as `run/main_scene`), `topbar`, `menubar`, `toolbar`, `sidebar`, `hierarchy` (sticky `Tree` headers), `inspector`, `statusbar`, `palette` (`FuzzySearch`), `toast`, `popup`, `tooltip`, `keycap` (`resize_font_to_fit`), `splash_screen`.",
+		"- **DoD:** Workspace launches at desktop + phone aspect ratios with Safe Area padding applied.",
+		"",
+		"## M3 — 3D Viewport, GestureArbitrator & Gizmos",
+		"- Build `viewport.tscn` (`UPDATE_WHEN_VISIBLE = 2`) and `viewport_gizmos.gd` (sync `visible` + `process_mode`).",
+		"- Implement `gesture_arbitrator.gd` (orbit/pan/pinch/gizmo priority, filters `DEVICE_ID_EMULATION = -1`).",
+		"- Build `properties.tscn` host + initial modular sub-scenes (`tab_transform.tscn`, `tab_material.tscn`).",
+		"- **DoD:** Touch + mouse orbit/pan/zoom/transform undo work smoothly without double events.",
+		"",
+		"## M4 — Persistence, Preferences & Keymaps",
+		"- Implement `persistence_service.gd` with JSON atomic fallback (`tmp -> bak -> rename`) + optional SQLite adapter (`database.sql`).",
+		"- Wire `preferences.tscn`, `recent_projects`, `keymap_bindings`, dirty indicator, and New/Open/Save/Save As.",
+		"- **DoD:** Round-trip save/load preserves scene graph, components, settings, and keymaps.",
+		"",
+		"## M5 — QA, Profiling & Release Hardening",
+		"- Resolve or justify every `[WARN]` in `__generated__/audit_report.md`.",
+		"- Profile draw calls, VRAM (consider `rendering/textures/streaming/enabled`), and `multi_bounce_occlusion` cost.",
+		"- Test debug export on target Android device (remember: local debugger fails on release exports).",
+	]
+	return "\n".join(lines) + "\n"
 
 
-# ---------------- Output Helpers ----------------
-
-func _prepare_output_dir(output_dir: String) -> bool:
-	var abs_dir: String = ProjectSettings.globalize_path(output_dir)
-	var err: Error = DirAccess.make_dir_recursive_absolute(abs_dir)
-	if err != OK:
-		push_error("[AIBundle] Failed to create output dir %s (err=%d)" % [abs_dir, err])
-		return false
-
-	# Safely remove only previously generated bundle files & manifest
-	var dir: DirAccess = DirAccess.open(output_dir)
-	if dir == null:
-		return false
-	dir.include_navigational = false
-	dir.include_hidden = false
-	if dir.list_dir_begin() != OK:
-		return false
-	while true:
-		var fname: String = dir.get_next()
-		if fname == "":
-			break
-		if dir.current_is_dir():
-			continue
-		if (fname.begins_with("bundle_") and fname.ends_with(".md")) or fname == "00_MANIFEST.md":
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(output_dir.path_join(fname)))
-	dir.list_dir_end()
-	return true
+func _doc_08_ai_workflow() -> String:
+	var lines: Array[String] = [
+		"# 08 — AI Context Export & Reading Protocol",
+		"",
+		"## 1. Before Starting Any Milestone",
+		"1. Run `res://tools/ai_bundle_exporter.gd` (`Ctrl+Shift+X`).",
+		"2. Confirm every output line reports `[OK] ... (<= %d bytes)` and `Verified: YES`." % MAX_PART_BYTES,
+		"3. Push ONLY `res://ai_export/` contents to the folder matching `base_raw_url`:",
+		"   `%s`" % GITHUB_RAW_BASE_URL.trim_suffix("/"),
+		"",
+		"## 2. Chat Reading Rules",
+		"1. Paste `00_MANIFEST.md` raw URL first.",
+		"2. Paste **1 Batch per turn** directly in your message (chat reader only opens URLs present in the user prompt).",
+		"3. Confirm the last line `<!-- END_OF_PART: bundle_XX.md | ... -->` on every link before continuing.",
+		"4. Never conclude on a `[CHUNK k/N]` file until all chunks `1..N` are read.",
+		"5. Always treat `__generated__/scene_index.md` as truth for live `.tscn` NodePaths.",
+		"",
+		"## 3. Iteration Loop",
+		"Read full context -> Plan small diff -> Implement in Godot 4.8 -> Run tests/device check -> Re-export -> Confirm `ERRORS: 0`.",
+	]
+	return "\n".join(lines) + "\n"
 
 
-func _build_manifest_markdown(
-	total_files: int,
-	total_parts: int,
-	max_part_bytes: int,
-	base_raw_url: String,
-	generated_at: String,
-	engine_ver: String,
-	project_meta: Dictionary,
-	part_file_names: Array[String],
-	records: Array[Dictionary]
-) -> String:
-	var out: Array[String] = []
-	out.append("# 00_MANIFEST — AI Context Bundle")
-	out.append("")
-	out.append("- **Project:** `%s` | **Engine:** Godot %s" % [str(project_meta.get("name", "(unnamed)")), engine_ver])
-	out.append("- **Generated:** %s" % generated_at)
-	out.append("- **Renderer:** `%s` | **Main scene:** `%s`" % [
-		str(project_meta.get("rendering_method", "(default)")),
-		str(project_meta.get("main_scene", "(unset)")),
-	])
-	out.append("- **Total entries:** %d (incl. 2 generated) | **Parts:** %d | **Hard cap:** %d bytes/part" % [
-		total_files, total_parts, max_part_bytes,
-	])
-	out.append("- **Audit:** %d ERROR(s) | %d WARN(s)" % [_audit_errors.size(), _audit_warns.size()])
-	out.append("")
-	out.append("## Reading Protocol")
-	out.append("1. Read **1 Batch per turn** by pasting the raw URLs below directly into chat.")
-	out.append("2. After EVERY URL, verify its last line `<!-- END_OF_PART: bundle_XX.md | ... -->`. If missing, stop and report truncation.")
-	out.append("3. If an entry has `[CHUNK k/N]`, wait until all chunks `1..N` are read before editing that file.")
-	out.append("4. Treat `__generated__/scene_index.md` as the **exact NodePath source of truth** (never assume paths from prose docs).")
-	out.append("5. Confirm total entries read = **%d** before implementing." % total_files)
-	out.append("")
-	out.append("## Copy-Paste Batch URLs")
-	var batch_size: int = maxi(1, int(_cfg.get("urls_per_batch", 3)))
-	var batch_num: int = 1
-	for i in range(0, part_file_names.size(), batch_size):
-		out.append("### Batch %d" % batch_num)
-		var end_idx: int = mini(i + batch_size, part_file_names.size())
-		for j in range(i, end_idx):
-			out.append("%s/%s" % [base_raw_url, part_file_names[j]])
-		out.append("")
-		batch_num += 1
+# ---------------- Starter Data & Git Config ----------------
 
-	out.append("## File Inventory")
-	out.append("| Part | Path | Chunk | Lines | Bytes | SHA-256 (12) |")
-	out.append("| :--- | :--- | :---: | ---: | ---: | :--- |")
-	for r in records:
-		var chunk_str: String = "%d/%d" % [int(r["chunk_idx"]), int(r["chunk_total"])]
-		out.append("| `%s` | `%s` | %s | %d | %d | `%s` |" % [
-			str(r["part"]), str(r["rel_path"]), chunk_str, int(r["lines"]), int(r["bytes"]), str(r["sha12"]),
-		])
-
-	out.append("")
-	out.append("<!-- END_OF_MANIFEST | FILES: %d | PARTS: %d | MAX_BYTES: %d | ERRORS: %d | WARNS: %d -->" % [
-		total_files, total_parts, max_part_bytes, _audit_errors.size(), _audit_warns.size(),
-	])
-	return "\n".join(out) + "\n"
+func _build_gitignore() -> String:
+	var lines: Array[String] = [
+		"# Godot 4+ cache & temp files",
+		".godot/",
+		"*.tmp",
+		"*.bak",
+		"*.swp",
+		"",
+		"# Legacy bundle dumps (never commit)",
+		"_bundle/",
+		"ai_bundles/",
+		"",
+		"# Local exports & builds",
+		"/android/",
+		"build/",
+		"builds/",
+		"export/",
+		"exports/",
+		"*.pck",
+		"*.apk",
+		"*.aab",
+		"*.exe",
+		"",
+		"# Uncomment if pushing ai_export/ to a separate AI-context repo",
+		"# ai_export/",
+		"",
+		"# OS / IDE",
+		".DS_Store",
+		"Thumbs.db",
+		".vscode/",
+		".idea/",
+	]
+	return "\n".join(lines) + "\n"
 
 
-func _print_audit_summary() -> void:
-	if not _audit_errors.is_empty():
-		print("--- AUDIT ERRORS (%d) ---" % _audit_errors.size())
-		for e in _audit_errors:
-			push_error("[Audit] " + e)
-	if not _audit_warns.is_empty():
-		print("--- AUDIT WARNINGS (%d) ---" % _audit_warns.size())
-		for w in _audit_warns:
-			push_warning("[Audit] " + w)
+func _build_starter_sql() -> String:
+	var lines: Array[String] = [
+		"-- AOI-Studio v2.0 Unified Schema (10 tables, SQLite-compatible)",
+		"PRAGMA foreign_keys = ON;",
+		"",
+		"CREATE TABLE IF NOT EXISTS schema_meta (",
+		"    key TEXT PRIMARY KEY,",
+		"    value TEXT NOT NULL,",
+		"    updated_at TEXT NOT NULL",
+		");",
+		"INSERT OR IGNORE INTO schema_meta (key, value, updated_at)",
+		"VALUES ('schema_version', '1', CURRENT_TIMESTAMP);",
+		"",
+		"CREATE TABLE IF NOT EXISTS app_settings (",
+		"    key TEXT PRIMARY KEY,",
+		"    value_json TEXT NOT NULL,",
+		"    updated_at TEXT NOT NULL",
+		");",
+		"",
+		"CREATE TABLE IF NOT EXISTS recent_projects (",
+		"    project_path TEXT PRIMARY KEY,",
+		"    project_name TEXT NOT NULL,",
+		"    last_opened_at TEXT NOT NULL",
+		");",
+		"",
+		"CREATE TABLE IF NOT EXISTS keymap_bindings (",
+		"    preset_name TEXT NOT NULL,",
+		"    action_id TEXT NOT NULL,",
+		"    context_scope TEXT NOT NULL,",
+		"    binding_json TEXT NOT NULL,",
+		"    updated_at TEXT NOT NULL,",
+		"    PRIMARY KEY (preset_name, action_id, context_scope)",
+		");",
+		"",
+		"CREATE TABLE IF NOT EXISTS projects (",
+		"    id TEXT PRIMARY KEY,",
+		"    name TEXT NOT NULL,",
+		"    renderer TEXT NOT NULL,",
+		"    created_at TEXT NOT NULL,",
+		"    updated_at TEXT NOT NULL",
+		");",
+		"",
+		"CREATE TABLE IF NOT EXISTS scenes (",
+		"    id TEXT PRIMARY KEY,",
+		"    project_id TEXT NOT NULL,",
+		"    name TEXT NOT NULL,",
+		"    is_main INTEGER NOT NULL DEFAULT 0 CHECK (is_main IN (0, 1)),",
+		"    updated_at TEXT NOT NULL,",
+		"    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE",
+		");",
+		"",
+		"CREATE TABLE IF NOT EXISTS entities (",
+		"    id TEXT PRIMARY KEY,",
+		"    scene_id TEXT NOT NULL,",
+		"    parent_id TEXT,",
+		"    name TEXT NOT NULL,",
+		"    entity_type TEXT NOT NULL DEFAULT 'node3d',",
+		"    transform_json TEXT NOT NULL DEFAULT '{}',",
+		"    sort_order INTEGER NOT NULL DEFAULT 0,",
+		"    visible INTEGER NOT NULL DEFAULT 1 CHECK (visible IN (0, 1)),",
+		"    locked INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),",
+		"    FOREIGN KEY (scene_id) REFERENCES scenes(id) ON DELETE CASCADE,",
+		"    FOREIGN KEY (parent_id) REFERENCES entities(id) ON DELETE CASCADE",
+		");",
+		"",
+		"CREATE TABLE IF NOT EXISTS entity_components (",
+		"    id TEXT PRIMARY KEY,",
+		"    entity_id TEXT NOT NULL,",
+		"    component_type TEXT NOT NULL,",
+		"    payload_json TEXT NOT NULL DEFAULT '{}',",
+		"    UNIQUE (entity_id, component_type),",
+		"    FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE CASCADE",
+		");",
+		"",
+		"CREATE TABLE IF NOT EXISTS assets (",
+		"    id TEXT PRIMARY KEY,",
+		"    project_id TEXT NOT NULL,",
+		"    res_path TEXT NOT NULL,",
+		"    kind TEXT NOT NULL,",
+		"    sha256 TEXT,",
+		"    created_at TEXT NOT NULL,",
+		"    UNIQUE (project_id, res_path),",
+		"    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE",
+		");",
+		"",
+		"CREATE TABLE IF NOT EXISTS command_history (",
+		"    id INTEGER PRIMARY KEY AUTOINCREMENT,",
+		"    scene_id TEXT NOT NULL,",
+		"    revision INTEGER NOT NULL,",
+		"    command_type TEXT NOT NULL,",
+		"    label TEXT NOT NULL,",
+		"    payload_json TEXT NOT NULL,",
+		"    created_at TEXT NOT NULL,",
+		"    FOREIGN KEY (scene_id) REFERENCES scenes(id) ON DELETE CASCADE",
+		");",
+		"",
+		"CREATE INDEX IF NOT EXISTS idx_recent_opened ON recent_projects(last_opened_at DESC);",
+		"CREATE INDEX IF NOT EXISTS idx_scenes_project ON scenes(project_id);",
+		"CREATE INDEX IF NOT EXISTS idx_entities_scene_parent ON entities(scene_id, parent_id, sort_order);",
+		"CREATE INDEX IF NOT EXISTS idx_components_entity ON entity_components(entity_id);",
+		"CREATE INDEX IF NOT EXISTS idx_history_scene_rev ON command_history(scene_id, revision);",
+	]
+	return "\n".join(lines) + "\n"
+
+
+func _build_starter_tokens() -> String:
+	var tokens := {
+		"meta": {
+			"name": PROJECT_NAME,
+			"architecture_version": ARCH_VERSION,
+			"icon_policy": "svg_only_no_emoji",
+		},
+		"colors": {
+			"bg_base": "#1D1F23",
+			"bg_surface": "#282828",
+			"bg_elevated": "#32353B",
+			"border_subtle": "#3C3F46",
+			"border_focus": "#4772B3",
+			"text_primary": "#E6E8EC",
+			"text_secondary": "#B4B8C0",
+			"text_muted": "#7C828E",
+			"accent": "#4772B3",
+			"accent_hover": "#5A84C4",
+			"danger": "#E05252",
+			"warning": "#D9A036",
+			"success": "#3FA870",
+		},
+		"spacing": {
+			"xs": 4,
+			"sm": 8,
+			"md": 12,
+			"lg": 16,
+			"xl": 24,
+		},
+		"radius": {
+			"sm": 4,
+			"md": 6,
+			"lg": 10,
+		},
+		"touch": {
+			"touch_min_px": 44,
+			"hit_padding": 6,
+		},
+		"typography": {
+			"caption": 11,
+			"body": 13,
+			"subtitle": 15,
+			"title": 18,
+			"min_auto": 10,
+		},
+		"layout": {
+			"topbar_h": 40,
+			"toolbar_h": 38,
+			"statusbar_h": 24,
+			"dock_min_w": 240,
+		},
+	}
+	return JSON.stringify(tokens, "\t") + "\n"
 
 ````
 
 ---
-## FILE: `res://tools/project_bootstrap.gd` [CHUNK 1/3]
-- lines: 717 | bytes: 38167 | sha256: `8b450f638b15`
+## FILE: `res://.editorconfig`
+- lines: 5 | bytes: 33 | sha256: `3b2c749c8a94`
 
-````gdscript
-@tool
-extends EditorScript
+```ini
+root = true
 
-const PROJECT_NAME := "AOI-Studio"
-const ARCH_VERSION := "2.0"
+[*]
+charset = utf-8
 
-const TARGET_RENDERER := "gl_compatibility"
-const GITHUB_RAW_BASE_URL := "https://raw.githubusercontent.com/AoiChan-VN/Workflows/refs/heads/main"
-const OUTPUT_DIR := "res://ai_export"
-const MAX_PART_BYTES := 28000
-const OVERWRITE_EXISTING := false
-const GENERATE_STARTER_DATA := true
-const AUTO_RUN_EXPORTER := true
+```
 
-const RENDERER_LABEL_MAP := {
-	"gl_compatibility": "GL Compatibility",
-	"mobile": "Mobile",
-	"forward_plus": "Forward Plus",
-}
+---
+## FILE: `res://.gitattributes`
+- lines: 3 | bytes: 80 | sha256: `21b01a606c9f`
 
-const FOLDERS: Array[String] = [
-	"res://docs",
-	"res://data/schemas",
-	"res://data/tokens",
-	"res://assets/icons",
-	"res://src/core",
-	"res://src/commands",
-	"res://src/input",
-	"res://src/theme",
-	"res://src/ui",
-	"res://src/viewport",
-	"res://scenes/main",
-	"res://scenes/viewport",
-	"res://scenes/ui",
-	"res://scenes/ui/properties",
-	"res://tests",
-	"res://tools",
-	"res://ai_export",
-]
+```text
+# Normalize EOL for all files that Git considers text files.
+* text=auto eol=lf
 
-const GITKEEP_DIRS: Array[String] = [
-	"res://assets/icons",
-	"res://src/core",
-	"res://src/commands",
-	"res://src/input",
-	"res://src/theme",
-	"res://src/ui",
-	"res://src/viewport",
-	"res://scenes/main",
-	"res://scenes/viewport",
-	"res://scenes/ui",
-	"res://scenes/ui/properties",
-	"res://tests",
-]
+```
 
-var _created: int = 0
-var _skipped: int = 0
-var _overwritten: int = 0
+---
+## FILE: `res://.gitignore`
+- lines: 30 | bytes: 333 | sha256: `45bac9194543`
 
+```text
+# Godot 4+ cache & temp files
+.godot/
+*.tmp
+*.bak
+*.swp
 
-func _run() -> void:
-	_created = 0
-	_skipped = 0
-	_overwritten = 0
+# Legacy bundle dumps (never commit)
+_bundle/
+ai_bundles/
 
-	if not RENDERER_LABEL_MAP.has(TARGET_RENDERER):
-		push_error("[Bootstrap] Invalid TARGET_RENDERER '%s'. Use: gl_compatibility | mobile | forward_plus" % TARGET_RENDERER)
-		return
+# Local exports & builds
+/android/
+build/
+builds/
+export/
+exports/
+*.pck
+*.apk
+*.aab
+*.exe
 
-	var generated_at: String = Time.get_datetime_string_from_system(true, true) + " UTC"
-	var renderer_label: String = str(RENDERER_LABEL_MAP[TARGET_RENDERER])
-	var engine_ver: String = str(Engine.get_version_info().get("string", "4.8-stable"))
+# Uncomment if pushing ai_export/ to a separate AI-context repo
+# ai_export/
 
-	print("================================================================")
-	print("[Bootstrap v%s] '%s' | Godot %s | renderer=%s" % [ARCH_VERSION, PROJECT_NAME, engine_ver, TARGET_RENDERER])
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
 
-	for dir_path in FOLDERS:
-		var err: Error = DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir_path))
-		if err != OK:
-			push_error("[Bootstrap] Failed creating dir %s (err=%d)" % [dir_path, err])
-			return
+```
 
-	for keep_dir in GITKEEP_DIRS:
-		_write_if_allowed(keep_dir.path_join(".gitkeep"), "")
-
-	# Canonical Blueprint Documentation (00..08)
-	_write_if_allowed("res://docs/00_PROJECT_CHARTER.md", _doc_00_charter(generated_at, engine_ver, renderer_label))
-	_write_if_allowed("res://docs/01_SYSTEM_ARCHITECTURE.md", _doc_01_architecture())
-	_write_if_allowed("res://docs/02_SCENE_BLUEPRINTS.md", _doc_02_scene_blueprints())
-	_write_if_allowed("res://docs/03_DATA_AND_TOKENS.md", _doc_03_data_and_tokens())
-	_write_if_allowed("res://docs/04_GODOT_48_STANDARDS.md", _doc_04_godot48_standards())
-	_write_if_allowed("res://docs/05_MOBILE_TOUCH_AND_INPUT.md", _doc_05_mobile_input())
-	_write_if_allowed("res://docs/06_RISK_REGISTER.md", _doc_06_risk_register(renderer_label))
-	_write_if_allowed("res://docs/07_ROADMAP_MILESTONES.md", _doc_07_roadmap())
-	_write_if_allowed("res://docs/08_AI_WORKFLOW_GUIDE.md", _doc_08_ai_workflow())
-
-	# Tool Config & .gitignore
-	var cfg_dict := {
-		"base_raw_url": GITHUB_RAW_BASE_URL.trim_suffix("/"),
-		"output_dir": OUTPUT_DIR,
-		"max_part_bytes": MAX_PART_BYTES,
-		"max_manifest_bytes": 20000,
-		"urls_per_batch": 3,
-		"expected_renderer": TARGET_RENDERER,
-		"expected_autoloads": ["EventBus", "StateStore", "CommandBus", "PersistenceService"],
-		"max_script_lines_warn": 500,
-		"include_self": false,
-		"strict_fail_on_error": false,
-	}
-	_write_if_allowed("res://tools/ai_bundle_config.json", JSON.stringify(cfg_dict, "\t") + "\n")
-	_write_if_allowed("res://.gitignore", _build_gitignore())
-
-	# Starter Contracts (Schema + Design Tokens)
-	if GENERATE_STARTER_DATA:
-		_write_if_allowed("res://data/schemas/database.sql", _build_starter_sql())
-		_write_if_allowed("res://data/tokens/design_tokens.json", _build_starter_tokens())
-
-	print("[Bootstrap] Done -> created: %d | overwritten: %d | skipped: %d" % [_created, _overwritten, _skipped])
-	print("[Bootstrap] Align Project Settings (M0):")
-	print("  - Renderer (desktop + mobile): %s (%s)" % [TARGET_RENDERER, renderer_label])
-	print("  - Physics 3D: Jolt Physics (5.6.0 in Godot 4.8)")
-	print("  - GUI Focus Strategy: Balloon (4.8 default)")
-	print("  - Ignore Joypad on Unfocused Application: true (4.8 default)")
-	print("  - Main Scene (M2): res://scenes/main/workspace.tscn")
-	print("  - Autoload order (M1): EventBus, StateStore, CommandBus, PersistenceService")
-
-	if AUTO_RUN_EXPORTER:
-		var exporter_path := "res://tools/ai_bundle_exporter.gd"
-		if FileAccess.file_exists(exporter_path):
-			print("[Bootstrap] Invoking %s ..." % exporter_path)
-			var res: Resource = ResourceLoader.load(exporter_path, "", ResourceLoader.CACHE_MODE_IGNORE)
-			if res is GDScript:
-				var exporter: Object = (res as GDScript).new()
-				if exporter != null and exporter.has_method("_run"):
-					exporter.call("_run")
-				else:
-					push_warning("[Bootstrap] Exporter script missing _run().")
-			else:
-				push_warning("[Bootstrap] Exporter could not load as GDScript.")
-		else:
-			print("[Bootstrap] Save res://tools/ai_bundle_exporter.gd and run it to build %s/." % OUTPUT_DIR)
-
-	EditorInterface.get_resource_filesystem().scan()
-	print("================================================================")
-
-
-func _write_if_allowed(res_path: String, content: String) -> void:
-	var exists: bool = FileAccess.file_exists(res_path)
-	if exists and not OVERWRITE_EXISTING:
-		_skipped += 1
-		print("  [SKIP] %s" % res_path)
-		return
-	var f: FileAccess = FileAccess.open(res_path, FileAccess.WRITE)
-	if f == null:
-		push_error("[Bootstrap] Write error on %s (err=%d)" % [res_path, FileAccess.get_open_error()])
-		return
-	f.store_string(content)
-	f.close()
-	if exists:
-		_overwritten += 1
-		print("  [UPDATE] %s" % res_path)
-	else:
-		_created += 1
-		print("  [CREATE] %s (%d bytes)" % [res_path, content.to_utf8_buffer().size()])
-
-
-# ---------------- Canonical Blueprint Docs (00..08) ----------------
-
-func _doc_00_charter(generated_at: String, engine_ver: String, renderer_label: String) -> String:
-	var lines: Array[String] = [
-		"# 00 — Project Charter: %s (v%s)" % [PROJECT_NAME, ARCH_VERSION],
-		"",
-		"- **Generated:** %s" % generated_at,
-		"- **Engine:** `Godot %s` (stable, released Dec 10, 2026)" % engine_ver,
-		"- **Product:** Mobile-first & desktop-capable 3D Studio Editor (Blender-inspired dark ergonomics)",
-		"- **Status:** Clean-room v2.0 canonical architecture (supersedes legacy `Godot4.8.md` & `_bundle/`)",
-		"",
-		"## 1. Core Architectural Goals",
-		"- Single Source of Truth across `project.godot`, `docs/00..08`, `data/`, and live `.tscn` trees.",
-		"- Unidirectional state/command/event core with full Undo/Redo coalescing.",
-		"- Zero runtime hacks: scripts attached directly in `.tscn`, zero `set_script()` wiring, zero deep NodePaths.",
-		"- First-class touch + desktop parity (Android Safe Area, multi-touch GestureArbitrator, keyboard shortcuts).",
-		"- Zero-dependency startup: runs cleanly with atomic JSON persistence fallback when `godot-sqlite` is absent.",
-		"- Vector-only icon policy (`res://assets/icons/*.svg` via `IconRegistry`) — zero emoji glyphs in UI.",
-		"",
-		"## 2. Locked Technical Decisions",
-		"| Area | Locked Value | Notes |",
-		"| :--- | :--- | :--- |",
-		"| Renderer (desktop & mobile) | `%s` (`%s`) | Flip both `project.godot` and `ai_bundle_config.json` together if upgrading to `mobile` (Vulkan/Metal) |" % [TARGET_RENDERER, renderer_label],
-		"| 3D Physics | `Jolt Physics` (5.6.0 in Godot 4.8) | Use non-allocating space state queries for picking/gizmos |",
-````
-
-<!-- END_OF_PART: bundle_03.md | PART: 3/5 | BYTES: 27852/28000 | ENTRIES: 2 | NEXT: bundle_04.md -->
+<!-- END_OF_PART: bundle_03.md | PART: 3/3 | BYTES: 18073/28000 | ENTRIES: 4 | NEXT: NONE -->
