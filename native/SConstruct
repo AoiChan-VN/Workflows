@@ -64,6 +64,7 @@ elif platform_name == "linux":
     if target_name == "template_debug":
         env.Append(CXXFLAGS=["-O1", "-g", "-fno-omit-frame-pointer"])
         if use_asan:
+            env.Append(CPPDEFINES=["ASAN_ENABLED"])
             env.Append(CXXFLAGS=["-fsanitize=address"])
             env.Append(LINKFLAGS=["-fsanitize=address"])
     else:
