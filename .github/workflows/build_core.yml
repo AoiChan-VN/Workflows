@@ -1,0 +1,283 @@
+name: Build GridMesh Core (GDExtension)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "native/**"
+      - ".github/workflows/build_core.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.8-stable"
+  GODOT_CPP_TAG: "10.0.1-stable"
+  XATLAS_REF: "f700c77"
+  TINYBVH_REF: "main"
+  MESHOPT_TAG: "v1.3"
+  EIGEN_TAG: "3.4.1"
+  LIBIGL_TAG: "v2.6.0"
+  NDK_VERSION: "29.0.14206865"
+  SCONS_CACHE: "${{ github.workspace }}/native/.scons_cache"
+
+jobs:
+  build-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python and SCons
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "scons>=4.5,<5"
+          command -v readelf >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends binutils)
+          command -v unzip >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends unzip)
+
+      - name: Compute third-party dependency stamp
+        id: deps_meta
+        run: |
+          STAMP="godotcpp=${GODOT_CPP_TAG}|xatlas=${XATLAS_REF}|tinybvh=${TINYBVH_REF}|meshopt=${MESHOPT_TAG}|eigen=${EIGEN_TAG}|libigl=${LIBIGL_TAG}"
+          HASH="$(printf '%s' "${STAMP}" | sha256sum | awk '{print $1}')"
+          echo "stamp=${STAMP}" >> "${GITHUB_OUTPUT}"
+          echo "hash=${HASH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Restore third-party source cache
+        uses: actions/cache@v4
+        with:
+          path: native/third_party
+          key: third-party-v1-${{ steps.deps_meta.outputs.hash }}
+
+      - name: Fetch pinned third-party dependencies
+        run: |
+          set -euo pipefail
+          TP="native/third_party"
+          STAMP_FILE="${TP}/.gridmesh_deps_stamp"
+          WANT_STAMP="${{ steps.deps_meta.outputs.stamp }}"
+
+          mkdir -p "${TP}"
+
+          if [[ -f "${STAMP_FILE}" ]] && [[ "$(cat "${STAMP_FILE}")" == "${WANT_STAMP}" ]]; then
+            echo "All third-party dependencies match cached stamp."
+            exit 0
+          fi
+
+          rm -rf "${TP}/godot-cpp" "${TP}/xatlas" "${TP}/tinybvh" "${TP}/meshoptimizer" "${TP}/eigen" "${TP}/libigl"
+
+          git clone --depth 1 --branch "${GODOT_CPP_TAG}" https://github.com/godotengine/godot-cpp.git "${TP}/godot-cpp"
+
+          git clone --filter=blob:none --no-checkout https://github.com/jpcy/xatlas.git "${TP}/xatlas"
+          git -C "${TP}/xatlas" checkout --detach "${XATLAS_REF}"
+
+          git clone --depth 1 --branch "${TINYBVH_REF}" https://github.com/jbikker/tinybvh.git "${TP}/tinybvh"
+
+          git clone --depth 1 --branch "${MESHOPT_TAG}" https://github.com/zeux/meshoptimizer.git "${TP}/meshoptimizer"
+
+          git clone --depth 1 --branch "${EIGEN_TAG}" https://gitlab.com/libeigen/eigen.git "${TP}/eigen"
+
+          git clone --depth 1 --branch "${LIBIGL_TAG}" https://github.com/libigl/libigl.git "${TP}/libigl"
+
+          test -f "${TP}/godot-cpp/SConstruct"
+          test -f "${TP}/xatlas/source/xatlas/xatlas.h"
+          test -f "${TP}/xatlas/source/xatlas/xatlas.cpp"
+          test -f "${TP}/tinybvh/tiny_bvh.h"
+          test -f "${TP}/tinybvh/tiny_bvh_base.h"
+          test -f "${TP}/tinybvh/tiny_bvh_arm_float.h"
+          test -f "${TP}/meshoptimizer/src/meshoptimizer.h"
+          test -f "${TP}/eigen/Eigen/Dense"
+          test -f "${TP}/libigl/include/igl/lscm.h"
+
+          echo "Resolved tinybvh commit: $(git -C "${TP}/tinybvh" rev-parse HEAD)"
+          echo "Resolved xatlas commit:  $(git -C "${TP}/xatlas" rev-parse HEAD)"
+          printf '%s' "${WANT_STAMP}" > "${STAMP_FILE}"
+
+      - name: Verify no copyleft libigl headers are referenced
+        run: |
+          set -euo pipefail
+          if grep -rnE "igl/copyleft|igl::copyleft" native/src/; then
+            echo "ERROR: Forbidden igl::copyleft usage detected in native/src/."
+            exit 1
+          fi
+          echo "MPL-2.0 header check passed."
+
+      - name: Resolve Android SDK and NDK
+        id: android_env
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "${SDK_DIR}" ]]; then
+            echo "ERROR: Android SDK not found at ${SDK_DIR}"
+            exit 1
+          fi
+
+          NDK_DIR="${SDK_DIR}/ndk/${NDK_VERSION}"
+          echo "sdk_dir=${SDK_DIR}" >> "${GITHUB_OUTPUT}"
+          echo "ndk_dir=${NDK_DIR}" >> "${GITHUB_OUTPUT}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Cache Android NDK
+        id: ndk_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.android_env.outputs.ndk_dir }}
+          key: android-ndk-${{ runner.os }}-${{ env.NDK_VERSION }}
+
+      - name: Install Android NDK if missing
+        run: |
+          set -euo pipefail
+          if [[ -f "${ANDROID_NDK_ROOT}/source.properties" ]]; then
+            echo "Using Android NDK at ${ANDROID_NDK_ROOT}:"
+            cat "${ANDROID_NDK_ROOT}/source.properties"
+            exit 0
+          fi
+
+          SDKMANAGER="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "${SDKMANAGER}" ]]; then
+            echo "ERROR: sdkmanager not found at ${SDKMANAGER}"
+            exit 1
+          fi
+
+          yes | "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_ROOT}" --licenses >/dev/null || true
+          "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_ROOT}" --install "ndk;${NDK_VERSION}"
+          cat "${ANDROID_NDK_ROOT}/source.properties"
+
+      - name: Restore SCons object and signature cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/.scons_cache
+            native/build/*/sconsign*
+          key: scons-v1-${{ hashFiles('native/SConstruct') }}-${{ steps.deps_meta.outputs.hash }}-ndk-${{ env.NDK_VERSION }}
+          restore-keys: |
+            scons-v1-${{ hashFiles('native/SConstruct') }}-${{ steps.deps_meta.outputs.hash }}-
+
+      - name: Build Android arm64 (template_debug)
+        run: |
+          set -euo pipefail
+          scons -C native -j"$(nproc)" \
+            platform=android \
+            arch=arm64 \
+            target=template_debug \
+            api_version=4.8 \
+            precision=single \
+            use_static_cpp=yes
+
+      - name: Build Android arm64 (template_release)
+        run: |
+          set -euo pipefail
+          scons -C native -j"$(nproc)" \
+            platform=android \
+            arch=arm64 \
+            target=template_release \
+            production=yes \
+            api_version=4.8 \
+            precision=single \
+            use_static_cpp=yes
+
+      - name: Build Linux x86_64 (template_debug for smoke test)
+        run: |
+          set -euo pipefail
+          scons -C native -j"$(nproc)" \
+            platform=linux \
+            arch=x86_64 \
+            target=template_debug \
+            api_version=4.8 \
+            precision=single \
+            use_static_cpp=yes
+
+      - name: Verify Android .so 16 KB page alignment and static libc++
+        run: |
+          set -euo pipefail
+          for SO in \
+            "project/bin/android/libgridmesh_core.android.template_debug.arm64.so" \
+            "project/bin/android/libgridmesh_core.android.template_release.arm64.so"
+          do
+            echo "=== Inspecting ${SO} ==="
+            test -f "${SO}"
+
+            readelf -W -l "${SO}" | python3 -c '
+          import sys
+          loads = []
+          for line in sys.stdin:
+              parts = line.strip().split()
+              if parts and parts[0] == "LOAD":
+                  align = int(parts[-1], 16)
+                  loads.append(align)
+          if not loads:
+              sys.exit("ERROR: No PT_LOAD segments found.")
+          bad = [hex(a) for a in loads if a < 0x4000 or (a % 0x4000) != 0]
+          print("PT_LOAD alignments:", [hex(a) for a in loads])
+          if bad:
+              sys.exit(f"ERROR: Non-16KB-aligned LOAD segments: {bad}")
+          '
+
+            if readelf -d "${SO}" | grep -q "libc++_shared.so"; then
+              echo "ERROR: ${SO} dynamically depends on libc++_shared.so!"
+              exit 1
+            fi
+
+            readelf -h "${SO}" | grep -E "Class:|Machine:"
+            ls -lh "${SO}"
+          done
+          echo "Android ELF alignment and static C++ runtime checks passed."
+
+      - name: Cache Godot 4.8 Linux headless binary
+        uses: actions/cache@v4
+        with:
+          path: .ci/godot
+          key: godot-linux-${{ env.GODOT_VERSION }}
+
+      - name: Download Godot 4.8 Linux binary
+        run: |
+          set -euo pipefail
+          BIN_NAME="Godot_v${GODOT_VERSION}_linux.x86_64"
+          GODOT_BIN=".ci/godot/${BIN_NAME}"
+          if [[ ! -x "${GODOT_BIN}" ]]; then
+            mkdir -p .ci/godot
+            URL="https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}/${BIN_NAME}.zip"
+            curl -fSL --retry 3 -o ".ci/godot/${BIN_NAME}.zip" "${URL}"
+            unzip -qo ".ci/godot/${BIN_NAME}.zip" -d .ci/godot
+            rm -f ".ci/godot/${BIN_NAME}.zip"
+            chmod +x "${GODOT_BIN}"
+          fi
+          echo "GODOT_BIN=${PWD}/${GODOT_BIN}" >> "${GITHUB_ENV}"
+          "${GODOT_BIN}" --version
+
+      - name: Run headless GDExtension smoke test
+        run: |
+          set -euo pipefail
+          test -f "project/project.godot"
+          test -f "project/bin/gridmesh.gdextension"
+          test -f "native/tests/native_smoke.gd"
+          test -f "project/bin/linux/libgridmesh_core.linux.template_debug.x86_64.so"
+
+          "${GODOT_BIN}" --headless --path project --import --quit
+          "${GODOT_BIN}" --headless --path project --script "${PWD}/native/tests/native_smoke.gd" --quit-after 120
+
+      - name: Stage Android .so artifact payload
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist/bin/android
+          cp "project/bin/android/libgridmesh_core.android.template_debug.arm64.so" dist/bin/android/
+          cp "project/bin/android/libgridmesh_core.android.template_release.arm64.so" dist/bin/android/
+
+      - name: Upload Android GDExtension libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: gridmesh-core-android-arm64
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
