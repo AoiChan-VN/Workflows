@@ -1,0 +1,9 @@
+native/third_party/
+native/.sconsign.dblite
+native/extension_api_4_8.json
+native/**/*.os
+native/**/*.so
+project/.godot/
+project/addons/rig_uv_kit/bin/android/*.so
+project/addons/rig_uv_kit/bin/android/SHA256SUMS.txt
+project/addons/rig_uv_kit/bin/linux/*.so
