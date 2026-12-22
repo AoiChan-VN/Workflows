@@ -170,6 +170,7 @@ jobs:
             platform=android \
             arch=arm64 \
             target=template_debug \
+            ndk_version="${NDK_VERSION}" \
             api_version=4.8 \
             precision=single \
             use_static_cpp=yes
@@ -182,6 +183,7 @@ jobs:
             arch=arm64 \
             target=template_release \
             production=yes \
+            ndk_version="${NDK_VERSION}" \
             api_version=4.8 \
             precision=single \
             use_static_cpp=yes
@@ -279,5 +281,5 @@ jobs:
         with:
           name: gridmesh-core-android-arm64
           path: dist/
-          retention-days: 1
+          retention-days: 30
           if-no-files-found: error
