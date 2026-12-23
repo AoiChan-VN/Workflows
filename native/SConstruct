@@ -1,0 +1,35 @@
+#!/usr/bin/env python
+import os
+import sys
+
+env = SConscript("godot-cpp/SConstruct")
+
+env.Append(CPPPATH=["src"])
+if env.get("is_msvc", False):
+    env.Append(CXXFLAGS=["/std:c++20", "/W4", "/EHsc"])
+else:
+    env.Append(CXXFLAGS=["-std=c++20", "-Wall", "-Wextra", "-Werror=return-type", "-fvisibility=hidden"])
+
+sources = []
+for root, _, files in os.walk("src"):
+    for filename in sorted(files):
+        if filename.endswith(".cpp"):
+            sources.append(os.path.join(root, filename))
+
+platform = env["platform"]
+target = env["target"]
+arch = env["arch"]
+
+output_map = {
+    "android": f"../app/bin/android/{arch}/libaoistudio.{platform}.{target}.{arch}.so",
+    "linux": f"../app/bin/linux/libaoistudio.{platform}.{target}.{arch}.so",
+    "windows": f"../app/bin/windows/libaoistudio.{platform}.{target}.{arch}.dll",
+    "macos": f"../app/bin/macos/libaoistudio.{platform}.{target}.framework/libaoistudio",
+}
+
+if platform not in output_map:
+    sys.stderr.write(f"Unsupported platform: {platform}\n")
+    sys.exit(1)
+
+library = env.SharedLibrary(target=output_map[platform], source=sources)
+Default(library)
