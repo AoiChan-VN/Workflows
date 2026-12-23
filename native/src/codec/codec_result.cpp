@@ -18,10 +18,7 @@ void CodecResult::_bind_methods() {
 
     ADD_PROPERTY(godot::PropertyInfo(godot::Variant::BOOL, "ok"), "", "get_ok");
     ADD_PROPERTY(godot::PropertyInfo(godot::Variant::INT, "status"), "", "get_status");
-    ADD_PROPERTY(
-            godot::PropertyInfo(godot::Variant::OBJECT, "mesh", godot::PROPERTY_HINT_RESOURCE_TYPE, "PolyMesh"),
-            "",
-            "get_mesh");
+    ADD_PROPERTY(godot::PropertyInfo(godot::Variant::OBJECT, "mesh"), "", "get_mesh");
     ADD_PROPERTY(godot::PropertyInfo(godot::Variant::PACKED_BYTE_ARRAY, "bytes"), "", "get_bytes");
 }
 
