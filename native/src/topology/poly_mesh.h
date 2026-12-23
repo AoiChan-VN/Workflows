@@ -42,7 +42,7 @@ public:
         bool is_selected = false;
     };
 
-    void build_from_indexed(
+    bool build_from_indexed(
             std::vector<godot::Vector3> &&p_positions,
             std::vector<Loop> &&p_loops,
             std::vector<Face> &&p_faces);
@@ -53,19 +53,15 @@ public:
             const godot::Vector3 &p_origin,
             const godot::Vector3 &p_dir,
             int32_t p_element_kind,
-            float p_edge_threshold) const;
+            float p_edge_angle_tan) const;
 
+    void mark_sharp_by_angle(float p_angle_deg);
     godot::PackedByteArray get_edge_seams(const godot::PackedInt32Array &p_edge_indices) const;
     godot::PackedByteArray get_edge_sharps(const godot::PackedInt32Array &p_edge_indices) const;
     void set_edge_seams(const godot::PackedInt32Array &p_edge_indices, const godot::PackedByteArray &p_flags);
     void set_edge_sharps(const godot::PackedInt32Array &p_edge_indices, const godot::PackedByteArray &p_flags);
 
     uint64_t topology_revision() const;
-
-    const std::vector<godot::Vector3> &positions_unsafe() const { return positions_; }
-    const std::vector<Loop> &loops_unsafe() const { return loops_; }
-    const std::vector<Face> &faces_unsafe() const { return faces_; }
-    const std::vector<Edge> &edges_unsafe() const { return edges_; }
 
 protected:
     static void _bind_methods();
@@ -84,7 +80,6 @@ private:
     std::vector<Loop> loops_;
     std::vector<Face> faces_;
     std::vector<Edge> edges_;
-    std::vector<std::vector<uint32_t>> vertex_faces_;
     std::vector<std::vector<uint32_t>> edge_faces_;
     uint64_t revision_ = 0;
 };
