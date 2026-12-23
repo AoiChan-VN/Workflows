@@ -13,10 +13,11 @@ namespace {
 
 constexpr float kEpsilon = 1e-7f;
 constexpr float kNormalLenSqMin = 1e-12f;
+constexpr float kDegToRad = 0.017453292519943295f;
 
 uint64_t make_edge_key(uint32_t p_a, uint32_t p_b) {
-    const uint32_t lo = std::min(p_a, p_b);
-    const uint32_t hi = std::max(p_a, p_b);
+    const uint32_t lo = (std::min)(p_a, p_b);
+    const uint32_t hi = (std::max)(p_a, p_b);
     return (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi);
 }
 
@@ -78,7 +79,6 @@ godot::Vector3 PolyMesh::compute_face_normal(
     if (p_count < 3) {
         return godot::Vector3(0.0f, 1.0f, 0.0f);
     }
-    // Newell's method handles quads & general polygons cleanly without triangle bias.
     for (uint32_t i = 0; i < p_count; ++i) {
         const godot::Vector3 &curr = p_positions[p_loops[p_start + i].vertex];
         const godot::Vector3 &next = p_positions[p_loops[p_start + ((i + 1) % p_count)].vertex];
@@ -94,22 +94,45 @@ godot::Vector3 PolyMesh::compute_face_normal(
 }
 
 godot::Color PolyMesh::color_from_island(uint32_t p_island_id) {
-    // Golden-ratio hue stepping keeps UV islands visually distinct without hardcoded palette tables.
     const float hue = std::fmod(static_cast<float>(p_island_id) * 0.61803398875f, 1.0f);
-    return godot::Color::from_hsv(hue, 0.58f, 0.88f, 1.0f);
+    godot::Color col;
+    col.set_hsv(hue, 0.58f, 0.88f, 1.0f);
+    return col;
 }
 
-void PolyMesh::build_from_indexed(
+bool PolyMesh::build_from_indexed(
         std::vector<godot::Vector3> &&p_positions,
         std::vector<Loop> &&p_loops,
         std::vector<Face> &&p_faces) {
+    if (p_positions.empty() || p_loops.empty() || p_faces.empty()) {
+        return false;
+    }
+
+    const size_t pos_count = p_positions.size();
+    const size_t loop_total = p_loops.size();
+    for (const Face &face : p_faces) {
+        if (face.loop_count < 3) {
+            return false;
+        }
+        const uint64_t end = static_cast<uint64_t>(face.loop_start) + static_cast<uint64_t>(face.loop_count);
+        if (end > loop_total) {
+            return false;
+        }
+        for (uint32_t i = 0; i < face.loop_count; ++i) {
+            const uint32_t v0 = p_loops[face.loop_start + i].vertex;
+            const uint32_t v1 = p_loops[face.loop_start + ((i + 1) % face.loop_count)].vertex;
+            if (v0 >= pos_count || v1 >= pos_count || v0 == v1) {
+                return false;
+            }
+        }
+    }
+
     std::unique_lock lock(mutex_);
 
     positions_ = std::move(p_positions);
     loops_ = std::move(p_loops);
     faces_ = std::move(p_faces);
     edges_.clear();
-    vertex_faces_.assign(positions_.size(), {});
     edge_faces_.clear();
 
     std::unordered_map<uint64_t, uint32_t> edge_lookup;
@@ -125,14 +148,12 @@ void PolyMesh::build_from_indexed(
             const uint32_t v0 = loops_[l_curr].vertex;
             const uint32_t v1 = loops_[l_next].vertex;
 
-            vertex_faces_[v0].push_back(f_idx);
-
             const uint64_t key = make_edge_key(v0, v1);
             auto [it, inserted] = edge_lookup.emplace(key, static_cast<uint32_t>(edges_.size()));
             if (inserted) {
                 Edge edge;
-                edge.v0 = std::min(v0, v1);
-                edge.v1 = std::max(v0, v1);
+                edge.v0 = (std::min)(v0, v1);
+                edge.v1 = (std::max)(v0, v1);
                 edges_.push_back(edge);
                 edge_faces_.emplace_back();
             }
@@ -140,6 +161,22 @@ void PolyMesh::build_from_indexed(
             loops_[l_curr].edge = e_idx;
             edges_[e_idx].face_count += 1;
             edge_faces_[e_idx].push_back(f_idx);
+        }
+    }
+    ++revision_;
+    return true;
+}
+
+void PolyMesh::mark_sharp_by_angle(float p_angle_deg) {
+    std::unique_lock lock(mutex_);
+    const float clamped_deg = std::clamp(p_angle_deg, 0.0f, 180.0f);
+    const float cos_threshold = std::cos(clamped_deg * kDegToRad);
+
+    for (size_t e_idx = 0; e_idx < edges_.size(); ++e_idx) {
+        const std::vector<uint32_t> &adj = edge_faces_[e_idx];
+        if (adj.size() == 2) {
+            const float dot_n = faces_[adj[0]].geometric_normal.dot(faces_[adj[1]].geometric_normal);
+            edges_[e_idx].is_sharp = (dot_n < cos_threshold);
         }
     }
     ++revision_;
@@ -181,8 +218,13 @@ godot::Ref<MeshMetrics> PolyMesh::compute_metrics() const {
         godot::Vector3 min_v = positions_[0];
         godot::Vector3 max_v = positions_[0];
         for (size_t i = 1; i < positions_.size(); ++i) {
-            min_v = min_v.min(positions_[i]);
-            max_v = max_v.max(positions_[i]);
+            const godot::Vector3 &p = positions_[i];
+            min_v.x = (std::min)(min_v.x, p.x);
+            min_v.y = (std::min)(min_v.y, p.y);
+            min_v.z = (std::min)(min_v.z, p.z);
+            max_v.x = (std::max)(max_v.x, p.x);
+            max_v.y = (std::max)(max_v.y, p.y);
+            max_v.z = (std::max)(max_v.z, p.z);
         }
         bounds = godot::AABB(min_v, max_v - min_v);
     }
@@ -244,7 +286,6 @@ godot::Ref<SurfaceBuffers> PolyMesh::build_surface_buffers() const {
             uv_w[l_idx] = lp.uv;
             col_w[l_idx] = island_col;
 
-            // Flood-fill across non-sharp edges around vertex lp.vertex for split/smooth normals.
             godot::Vector3 accum_nrm = face.geometric_normal;
             visited_faces[f_idx] = 1;
             touched_faces.clear();
@@ -350,7 +391,7 @@ godot::Ref<PickHit> PolyMesh::ray_pick(
         const godot::Vector3 &p_origin,
         const godot::Vector3 &p_dir,
         int32_t p_element_kind,
-        float p_edge_threshold) const {
+        float p_edge_angle_tan) const {
     std::shared_lock lock(mutex_);
 
     godot::Ref<PickHit> hit;
@@ -361,7 +402,7 @@ godot::Ref<PickHit> PolyMesh::ray_pick(
         return hit;
     }
 
-    float best_t = std::numeric_limits<float>::max();
+    float best_t = (std::numeric_limits<float>::max)();
     int32_t best_face = -1;
 
     for (uint32_t f_idx = 0; f_idx < static_cast<uint32_t>(faces_.size()); ++f_idx) {
@@ -389,8 +430,9 @@ godot::Ref<PickHit> PolyMesh::ray_pick(
     const Face &hit_face = faces_[static_cast<size_t>(best_face)];
 
     if (p_element_kind == PickHit::ELEMENT_EDGE) {
+        const float tol = (std::max)(1e-5f, best_t * (std::max)(0.0f, p_edge_angle_tan));
         int32_t best_edge = -1;
-        float best_dist_sq = p_edge_threshold * p_edge_threshold;
+        float best_dist_sq = tol * tol;
         for (uint32_t i = 0; i < hit_face.loop_count; ++i) {
             const uint32_t edge_id = loops_[hit_face.loop_start + i].edge;
             const Edge &e = edges_[edge_id];
@@ -438,7 +480,7 @@ godot::PackedByteArray PolyMesh::get_edge_sharps(const godot::PackedInt32Array &
 
 void PolyMesh::set_edge_seams(const godot::PackedInt32Array &p_edge_indices, const godot::PackedByteArray &p_flags) {
     std::unique_lock lock(mutex_);
-    const int32_t count = std::min(p_edge_indices.size(), p_flags.size());
+    const int32_t count = (std::min)(p_edge_indices.size(), p_flags.size());
     const int32_t *idx_r = p_edge_indices.ptr();
     const uint8_t *flg_r = p_flags.ptr();
     for (int32_t i = 0; i < count; ++i) {
@@ -452,7 +494,7 @@ void PolyMesh::set_edge_seams(const godot::PackedInt32Array &p_edge_indices, con
 
 void PolyMesh::set_edge_sharps(const godot::PackedInt32Array &p_edge_indices, const godot::PackedByteArray &p_flags) {
     std::unique_lock lock(mutex_);
-    const int32_t count = std::min(p_edge_indices.size(), p_flags.size());
+    const int32_t count = (std::min)(p_edge_indices.size(), p_flags.size());
     const int32_t *idx_r = p_edge_indices.ptr();
     const uint8_t *flg_r = p_flags.ptr();
     for (int32_t i = 0; i < count; ++i) {
@@ -473,8 +515,9 @@ void PolyMesh::_bind_methods() {
     godot::ClassDB::bind_method(godot::D_METHOD("compute_metrics"), &PolyMesh::compute_metrics);
     godot::ClassDB::bind_method(godot::D_METHOD("build_surface_buffers"), &PolyMesh::build_surface_buffers);
     godot::ClassDB::bind_method(
-            godot::D_METHOD("ray_pick", "origin", "dir", "element_kind", "edge_threshold"),
+            godot::D_METHOD("ray_pick", "origin", "dir", "element_kind", "edge_angle_tan"),
             &PolyMesh::ray_pick);
+    godot::ClassDB::bind_method(godot::D_METHOD("mark_sharp_by_angle", "angle_deg"), &PolyMesh::mark_sharp_by_angle);
     godot::ClassDB::bind_method(godot::D_METHOD("get_edge_seams", "edge_indices"), &PolyMesh::get_edge_seams);
     godot::ClassDB::bind_method(godot::D_METHOD("get_edge_sharps", "edge_indices"), &PolyMesh::get_edge_sharps);
     godot::ClassDB::bind_method(godot::D_METHOD("set_edge_seams", "edge_indices", "flags"), &PolyMesh::set_edge_seams);
