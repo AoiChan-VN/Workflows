@@ -2,7 +2,18 @@
 import os
 import sys
 
-env = SConscript("godot-cpp/SConstruct")
+godot_cpp_dir = ARGUMENTS.get("godot_cpp_path", "godot-cpp")
+godot_cpp_sconstruct = os.path.join(godot_cpp_dir, "SConstruct")
+
+if not os.path.isfile(godot_cpp_sconstruct):
+    sys.stderr.write(
+        f"ERROR: Missing '{godot_cpp_sconstruct}'.\n"
+        "Run: git clone --depth 1 --branch 10.0.1-stable "
+        "https://github.com/godotengine/godot-cpp.git native/godot-cpp\n"
+    )
+    Exit(1)
+
+env = SConscript(godot_cpp_sconstruct)
 
 env.Append(CPPPATH=["src"])
 if env.get("is_msvc", False):
@@ -10,26 +21,32 @@ if env.get("is_msvc", False):
 else:
     env.Append(CXXFLAGS=["-std=c++20", "-Wall", "-Wextra", "-Werror=return-type", "-fvisibility=hidden"])
 
+platform = env["platform"]
+target = env["target"]
+arch = env["arch"]
+
+if platform == "windows":
+    env.Append(CPPDEFINES=["NOMINMAX", "WIN32_LEAN_AND_MEAN"])
+elif platform == "android":
+    # Đảm bảo 16 KB ELF page-alignment bắt buộc cho Android 15+ / Google Play.
+    env.Append(LINKFLAGS=["-Wl,-z,max-page-size=16384"])
+
 sources = []
 for root, _, files in os.walk("src"):
     for filename in sorted(files):
         if filename.endswith(".cpp"):
             sources.append(os.path.join(root, filename))
 
-platform = env["platform"]
-target = env["target"]
-arch = env["arch"]
-
 output_map = {
     "android": f"../app/bin/android/{arch}/libaoistudio.{platform}.{target}.{arch}.so",
     "linux": f"../app/bin/linux/libaoistudio.{platform}.{target}.{arch}.so",
     "windows": f"../app/bin/windows/libaoistudio.{platform}.{target}.{arch}.dll",
-    "macos": f"../app/bin/macos/libaoistudio.{platform}.{target}.framework/libaoistudio",
+    "macos": f"../app/bin/macos/libaoistudio.{platform}.{target}.framework/libaoistudio.{platform}.{target}",
 }
 
 if platform not in output_map:
     sys.stderr.write(f"Unsupported platform: {platform}\n")
-    sys.exit(1)
+    Exit(1)
 
 library = env.SharedLibrary(target=output_map[platform], source=sources)
 Default(library)
