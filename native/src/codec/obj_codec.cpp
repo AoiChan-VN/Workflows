@@ -1,5 +1,6 @@
 #include "obj_codec.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string_view>
@@ -148,12 +149,21 @@ godot::Ref<CodecResult> ObjCodec::parse_buffer(
         return result;
     }
 
-    const std::string_view text(reinterpret_cast<const char *>(p_bytes.ptr()), static_cast<size_t>(p_bytes.size()));
+    std::string_view text(reinterpret_cast<const char *>(p_bytes.ptr()), static_cast<size_t>(p_bytes.size()));
+    // Loại bỏ UTF-8 BOM nếu file xuất từ công cụ Windows.
+    if (text.size() >= 3 &&
+            static_cast<unsigned char>(text[0]) == 0xEF &&
+            static_cast<unsigned char>(text[1]) == 0xBB &&
+            static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.remove_prefix(3);
+    }
 
+    const int64_t max_texcoords = static_cast<int64_t>(p_max_vertices) * 4;
     std::vector<godot::Vector3> positions;
     std::vector<godot::Vector2> texcoords;
     std::vector<PolyMesh::Loop> loops;
     std::vector<PolyMesh::Face> faces;
+    std::vector<uint32_t> face_verts_scratch;
 
     size_t cursor = 0;
     while (cursor < text.size()) {
@@ -161,10 +171,15 @@ godot::Ref<CodecResult> ObjCodec::parse_buffer(
         if (eol == std::string_view::npos) {
             eol = text.size();
         }
-        std::string_view line = trim_left(text.substr(cursor, eol - cursor));
+        std::string_view line = text.substr(cursor, eol - cursor);
         cursor = eol + 1;
 
-        if (line.empty() || line[0] == '#') {
+        const size_t hash_pos = line.find('#');
+        if (hash_pos != std::string_view::npos) {
+            line = line.substr(0, hash_pos);
+        }
+        line = trim_left(line);
+        if (line.empty()) {
             continue;
         }
 
@@ -185,13 +200,16 @@ godot::Ref<CodecResult> ObjCodec::parse_buffer(
             }
             positions.emplace_back(x, y, z);
         } else if (cmd == "vt") {
+            if (static_cast<int64_t>(texcoords.size()) >= max_texcoords) {
+                result->set_error(CodecResult::STATUS_LIMIT_EXCEEDED);
+                return result;
+            }
             float u = 0.0f;
             float v = 0.0f;
             if (!parse_ascii_float(next_token(line), u) || !parse_ascii_float(next_token(line), v)) {
                 result->set_error(CodecResult::STATUS_MALFORMED_SYNTAX);
                 return result;
             }
-            // Flip V for Godot/Vulkan top-left UV convention.
             texcoords.emplace_back(u, 1.0f - v);
         } else if (cmd == "f") {
             if (static_cast<int32_t>(faces.size()) >= p_max_faces) {
@@ -200,6 +218,7 @@ godot::Ref<CodecResult> ObjCodec::parse_buffer(
             }
             const uint32_t loop_start = static_cast<uint32_t>(loops.size());
             uint32_t loop_count = 0;
+            face_verts_scratch.clear();
 
             while (true) {
                 const std::string_view tok = next_token(line);
@@ -215,9 +234,20 @@ godot::Ref<CodecResult> ObjCodec::parse_buffer(
                     return result;
                 }
 
+                // Chặn mặt suy biến lặp đỉnh.
+                if (std::find(face_verts_scratch.begin(), face_verts_scratch.end(), v_idx) != face_verts_scratch.end()) {
+                    result->set_error(CodecResult::STATUS_MALFORMED_SYNTAX);
+                    return result;
+                }
+                face_verts_scratch.push_back(v_idx);
+
                 godot::Vector2 uv(0.0f, 0.0f);
                 if (slash1 != std::string_view::npos && slash1 + 1 < tok.size()) {
                     const size_t slash2 = tok.find('/', slash1 + 1);
+                    if (slash2 != std::string_view::npos && tok.find('/', slash2 + 1) != std::string_view::npos) {
+                        result->set_error(CodecResult::STATUS_MALFORMED_SYNTAX);
+                        return result;
+                    }
                     const std::string_view vt_str = (slash2 == std::string_view::npos)
                             ? tok.substr(slash1 + 1)
                             : tok.substr(slash1 + 1, slash2 - (slash1 + 1));
@@ -257,7 +287,10 @@ godot::Ref<CodecResult> ObjCodec::parse_buffer(
 
     godot::Ref<PolyMesh> mesh;
     mesh.instantiate();
-    mesh->build_from_indexed(std::move(positions), std::move(loops), std::move(faces));
+    if (!mesh->build_from_indexed(std::move(positions), std::move(loops), std::move(faces))) {
+        result->set_error(CodecResult::STATUS_MALFORMED_SYNTAX);
+        return result;
+    }
     result->set_success(mesh);
     return result;
 }
