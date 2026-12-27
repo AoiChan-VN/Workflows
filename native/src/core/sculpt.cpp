@@ -1,28 +1,27 @@
-#include "core/aoi_sculpt.h"
+#include "core/sculpt.h"
 
 #include <algorithm>
 #include <cmath>
 #include <unordered_set>
 #include <vector>
-#include <glm/geometric.hpp>
 
-namespace aoi {
+namespace studio {
 
 namespace {
 
 inline float smooth_falloff(float dist, float radius) {
 	const float t = std::clamp(dist / radius, 0.0f, 1.0f);
-	return 0.5f + 0.5f * std::cos(3.14159265f * t);
+	return 0.5f + 0.5f * std::cos(PI_F * t);
 }
 
 } // namespace
 
-bool AoiSculpt::apply_brush(
-	AoiBMesh& mesh,
+bool Sculpt::apply_brush(
+	BMesh& mesh,
 	int32_t brush_mode,
-	const glm::vec3& local_hit,
-	const glm::vec3& local_normal,
-	const glm::vec3& local_delta,
+	const Vec3& local_hit,
+	const Vec3& local_normal,
+	const Vec3& local_delta,
 	float radius,
 	float strength
 ) {
@@ -32,27 +31,27 @@ bool AoiSculpt::apply_brush(
 
 	std::vector<int32_t> affected;
 	for (int32_t i = 0; i < v_count; ++i) {
-		const glm::vec3 d = mesh.positions[i] - local_hit;
-		if (glm::dot(d, d) <= r_sq) affected.push_back(i);
+		const Vec3 d = mesh.positions[i] - local_hit;
+		if (dot(d, d) <= r_sq) affected.push_back(i);
 	}
 	if (affected.empty()) return false;
 
 	const SculptBrush mode = static_cast<SculptBrush>(brush_mode);
-	std::vector<glm::vec3> next_pos = mesh.positions;
-	std::vector<glm::vec3> vert_nrms;
+	std::vector<Vec3> next_pos = mesh.positions;
+	std::vector<Vec3> vert_nrms;
 	if (mode == SculptBrush::INFLATE) {
 		vert_nrms = mesh.build_welded_outline_normals();
 	}
 
-	glm::vec3 plane_avg(0.0f);
+	Vec3 plane_avg(0.0f);
 	if (mode == SculptBrush::CLAY) {
 		for (int32_t vi : affected) plane_avg += mesh.positions[vi];
 		plane_avg /= static_cast<float>(affected.size());
 	}
 
 	for (int32_t vi : affected) {
-		const glm::vec3& p = mesh.positions[vi];
-		const float dist = glm::length(p - local_hit);
+		const Vec3& p = mesh.positions[vi];
+		const float dist = length(p - local_hit);
 		const float w = smooth_falloff(dist, radius) * strength;
 
 		switch (mode) {
@@ -60,8 +59,8 @@ bool AoiSculpt::apply_brush(
 				next_pos[vi] = p + local_normal * w;
 				break;
 			case SculptBrush::CLAY: {
-				const float signed_d = glm::dot(p - plane_avg, local_normal);
-				const glm::vec3 projected = p - local_normal * (signed_d * 0.45f);
+				const float signed_d = dot(p - plane_avg, local_normal);
+				const Vec3 projected = p - local_normal * (signed_d * 0.45f);
 				next_pos[vi] = projected + local_normal * w;
 				break;
 			}
@@ -85,10 +84,10 @@ bool AoiSculpt::apply_brush(
 					}
 				}
 				if (!nbs.empty()) {
-					glm::vec3 avg(0.0f);
+					Vec3 avg(0.0f);
 					for (int32_t nb : nbs) avg += mesh.positions[nb];
 					avg /= static_cast<float>(nbs.size());
-					next_pos[vi] = glm::mix(p, avg, std::clamp(w * 2.5f, 0.0f, 0.85f));
+					next_pos[vi] = lerp(p, avg, std::clamp(w * 2.5f, 0.0f, 0.85f));
 				}
 				break;
 			}
@@ -99,7 +98,7 @@ bool AoiSculpt::apply_brush(
 				next_pos[vi] = p + local_delta * smooth_falloff(dist, radius);
 				break;
 			case SculptBrush::PINCH:
-				next_pos[vi] = glm::mix(p, local_hit, std::clamp(w, 0.0f, 0.5f));
+				next_pos[vi] = lerp(p, local_hit, std::clamp(w, 0.0f, 0.5f));
 				break;
 		}
 	}
@@ -108,4 +107,4 @@ bool AoiSculpt::apply_brush(
 	return true;
 }
 
-} // namespace aoi
+} // namespace studio
