@@ -29,7 +29,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vendor
-          key: vendor-v1-${{ hashFiles('.github/workflows/build.yml') }}
+          key: vendor-v2-${{ hashFiles('.github/workflows/build.yml') }}
 
       - name: Download Vendor Sources (Tarball + Git Clone Fallback)
         if: steps.vendor-cache.outputs.cache-hit != 'true'
@@ -38,8 +38,6 @@ jobs:
           rm -rf vendor /tmp/vendor_stage
           mkdir -p vendor/{tinybvh,meshoptimizer,cgltf,tinyobjloader,ufbx,ufbx_write} /tmp/vendor_stage
 
-          # Fetches repo via codeload tarball (zero raw.githubusercontent.com 503s),
-          # automatically falls back to shallow git clone on any failure.
           fetch_repo() {
             local name="$1"
             local repo="$2"
@@ -61,45 +59,60 @@ jobs:
             fi
           }
 
+          copy_file() {
+            local stage="$1"
+            local fname="$2"
+            local dst_dir="$3"
+            local found
+            found="$(find "${stage}" -type f -name "${fname}" -print -quit)"
+            if [ -z "${found}" ]; then
+              echo "::error::Missing ${fname} inside ${stage}!"
+              find "${stage}" -maxdepth 3 | sort | head -n 60
+              exit 1
+            fi
+            cp "${found}" "${dst_dir}/${fname}"
+          }
+
           # 1. TinyBVH v1.9.2 (ALL 6 sibling headers)
           fetch_repo "tinybvh" "jbikker/tinybvh" "heads" "main"
-          cp /tmp/vendor_stage/tinybvh/*/{tiny_bvh.h,tiny_bvh_base.h,tiny_bvh_x86_float.h,tiny_bvh_x86_double.h,tiny_bvh_arm_float.h,tiny_bvh_arm_double.h} vendor/tinybvh/
+          for f in tiny_bvh.h tiny_bvh_base.h tiny_bvh_x86_float.h tiny_bvh_x86_double.h tiny_bvh_arm_float.h tiny_bvh_arm_double.h; do
+            copy_file "/tmp/vendor_stage/tinybvh" "${f}" "vendor/tinybvh"
+          done
 
           # 2. MeshOptimizer v1.3 (FULL src/ suite)
           fetch_repo "meshoptimizer" "zeux/meshoptimizer" "tags" "v1.3"
-          cp /tmp/vendor_stage/meshoptimizer/*/src/*.h /tmp/vendor_stage/meshoptimizer/*/src/*.cpp vendor/meshoptimizer/
+          meshopt_hdr="$(find /tmp/vendor_stage/meshoptimizer -type f -name 'meshoptimizer.h' -print -quit)"
+          if [ -z "${meshopt_hdr}" ]; then
+            echo "::error::Missing meshoptimizer.h!"
+            find /tmp/vendor_stage/meshoptimizer -maxdepth 3 | sort | head -n 60
+            exit 1
+          fi
+          meshopt_dir="$(dirname "${meshopt_hdr}")"
+          cp "${meshopt_dir}"/*.h "${meshopt_dir}"/*.cpp vendor/meshoptimizer/
 
           # 3. cgltf v1.15 (reader + writer)
           fetch_repo "cgltf" "jkuhlmann/cgltf" "tags" "v1.15"
-          cp /tmp/vendor_stage/cgltf/*/{cgltf.h,cgltf_write.h} vendor/cgltf/
+          copy_file "/tmp/vendor_stage/cgltf" "cgltf.h" "vendor/cgltf"
+          copy_file "/tmp/vendor_stage/cgltf" "cgltf_write.h" "vendor/cgltf"
 
-          # 4. tinyobjloader v2.0.1 (release branch)
-          fetch_repo "tinyobjloader" "tinyobjloader/tinyobjloader" "heads" "release"
-          cp /tmp/vendor_stage/tinyobjloader/*/tiny_obj_loader.h vendor/tinyobjloader/
+          # 4. tinyobjloader v2.0.1 (pinned release tag)
+          fetch_repo "tinyobjloader" "tinyobjloader/tinyobjloader" "tags" "v2.0.1"
+          copy_file "/tmp/vendor_stage/tinyobjloader" "tiny_obj_loader.h" "vendor/tinyobjloader"
 
           # 5. ufbx (branch: master)
           fetch_repo "ufbx" "ufbx/ufbx" "heads" "master"
-          cp /tmp/vendor_stage/ufbx/*/{ufbx.h,ufbx.c} vendor/ufbx/
+          copy_file "/tmp/vendor_stage/ufbx" "ufbx.h" "vendor/ufbx"
+          copy_file "/tmp/vendor_stage/ufbx" "ufbx.c" "vendor/ufbx"
 
           # 6. ufbx-write (branch: main)
           fetch_repo "ufbx_write" "ufbx/ufbx-write" "heads" "main"
-          cp /tmp/vendor_stage/ufbx_write/*/{ufbx_write.h,ufbx_write.c} vendor/ufbx_write/
+          copy_file "/tmp/vendor_stage/ufbx_write" "ufbx_write.h" "vendor/ufbx_write"
+          copy_file "/tmp/vendor_stage/ufbx_write" "ufbx_write.c" "vendor/ufbx_write"
 
           rm -rf /tmp/vendor_stage
 
-          # Sanity checks
           echo "=== Downloaded Vendor Files ==="
           find vendor -type f | sort | xargs ls -lh
-          test -s vendor/tinybvh/tiny_bvh.h
-          test -s vendor/meshoptimizer/meshoptimizer.h
-          test -n "$(find vendor/meshoptimizer -maxdepth 1 -name '*.cpp')"
-          test -s vendor/cgltf/cgltf.h
-          test -s vendor/cgltf/cgltf_write.h
-          test -s vendor/tinyobjloader/tiny_obj_loader.h
-          test -s vendor/ufbx/ufbx.h
-          test -s vendor/ufbx/ufbx.c
-          test -s vendor/ufbx_write/ufbx_write.h
-          test -s vendor/ufbx_write/ufbx_write.c
 
       - name: Generate SHA-256 Manifest & Security Scan
         run: |
