@@ -5,6 +5,7 @@
 #include <cmath>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace studio {
 
@@ -72,7 +73,9 @@ bool Modeling::extrude_faces(BMesh& mesh, const std::vector<int32_t>& face_indic
 				}
 				cur_he = mesh.half_edges[cur_he].next;
 			}
-			if (!shared_in_sel) boundary_edges.emplace_back(a, b);
+			if (!shared_in_sel) {
+				boundary_edges.emplace_back(a, b);
+			}
 		}
 		for (size_t i = 0; i < n; ++i) {
 			new_polys[f][i] = dup_vert[fv[i]];
@@ -110,7 +113,8 @@ bool Modeling::inset_faces(BMesh& mesh, const std::vector<int32_t>& face_indices
 		for (size_t i = 0; i < n; ++i) {
 			const int32_t vi = fv[i];
 			const int32_t ni = static_cast<int32_t>(mesh.positions.size());
-			mesh.positions.push_back(mesh.positions[vi] + (center - mesh.positions[vi]) * t + nrm * depth);
+			const Vec3 p = mesh.positions[vi] + (center - mesh.positions[vi]) * t + nrm * depth;
+			mesh.positions.push_back(p);
 			mesh.uvs.push_back(vi < static_cast<int32_t>(mesh.uvs.size()) ? mesh.uvs[vi] : Vec2(0.5f, 0.5f));
 			inner[i] = ni;
 		}
@@ -147,10 +151,10 @@ bool Modeling::subdivide_catmull_clark(BMesh& mesh, int32_t levels) {
 				c += mesh.positions[vi];
 				cuv += new_uv[vi];
 			}
-			const float inv = 1.0f / static_cast<float>(std::max<size_t>(1, fv.size()));
+			const float denom = static_cast<float>(std::max<size_t>(1, fv.size()));
 			face_pt_idx[fi] = static_cast<int32_t>(new_pos.size());
-			new_pos.push_back(c * inv);
-			new_uv.push_back(cuv * inv);
+			new_pos.push_back(c / denom);
+			new_uv.push_back(cuv * (1.0f / denom));
 		}
 
 		struct EdgeAccum {
@@ -239,12 +243,9 @@ bool Modeling::subdivide_catmull_clark(BMesh& mesh, int32_t levels) {
 				const int32_t prev_v = fv[(i + n - 1) % n];
 				const int32_t curr_v = fv[i];
 				const int32_t next_v = fv[(i + 1) % n];
-				sub_polys.push_back({
-					curr_v,
-					edge_map[edge_key(curr_v, next_v)].edge_pt,
-					fp,
-					edge_map[edge_key(prev_v, curr_v)].edge_pt
-				});
+				const int32_t e_prev = edge_map[edge_key(prev_v, curr_v)].edge_pt;
+				const int32_t e_next = edge_map[edge_key(curr_v, next_v)].edge_pt;
+				sub_polys.push_back({curr_v, e_next, fp, e_prev});
 			}
 		}
 
@@ -261,6 +262,8 @@ int32_t Modeling::weld_vertices_by_distance(BMesh& mesh, float threshold) {
 	struct QuantVert {
 		int32_t qx, qy, qz;
 	};
+	static_assert(sizeof(QuantVert) == 12, "QuantVert must have no padding");
+
 	std::vector<QuantVert> qverts(old_count);
 	for (int32_t i = 0; i < old_count; ++i) {
 		const Vec3& p = mesh.positions[i];
