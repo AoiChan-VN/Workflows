@@ -11,7 +11,7 @@
 
 namespace studio {
 
-bool MeshIO::parse_obj(const std::string& obj_text, BMesh& out_mesh) {
+bool MeshIO::parse_obj_from_memory(const std::string& obj_text, BMesh& out_mesh) {
 	tinyobj::ObjReaderConfig config;
 	config.triangulate = false;
 	config.vertex_color = false;
@@ -61,9 +61,9 @@ bool MeshIO::parse_obj(const std::string& obj_text, BMesh& out_mesh) {
 	return true;
 }
 
-std::string MeshIO::serialize_obj(const BMesh& mesh) {
+std::string MeshIO::serialize_obj_to_memory(const BMesh& mesh) {
 	std::ostringstream ss;
-	ss << "# AOI Studio Native OBJ Export\n";
+	ss << "# AOI Studio OBJ Export\n";
 	for (const Vec3& p : mesh.positions) {
 		ss << "v " << p.x << " " << p.y << " " << p.z << "\n";
 	}
@@ -83,7 +83,7 @@ std::string MeshIO::serialize_obj(const BMesh& mesh) {
 	return ss.str();
 }
 
-bool MeshIO::optimize_cache(BMesh& mesh) {
+bool MeshIO::optimize_mesh_topology(BMesh& mesh) {
 	const RenderBuffers raw = mesh.build_render_buffers(true, 42.0f);
 	if (raw.indices.empty() || raw.vertices.empty()) return false;
 
