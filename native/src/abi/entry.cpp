@@ -1,6 +1,12 @@
 #include "abi/gdext.h"
 #include "abi/kernel.h"
 
+#if defined(_WIN32)
+#define AOI_EXPORT __declspec(dllexport)
+#else
+#define AOI_EXPORT __attribute__((visibility("default")))
+#endif
+
 namespace {
 
 void on_initialize(void* /*userdata*/, GDExtensionInitializationLevel level) {
@@ -15,7 +21,7 @@ void on_deinitialize(void* /*userdata*/, GDExtensionInitializationLevel /*level*
 
 extern "C" {
 
-GDExtensionBool aoi_library_init(
+AOI_EXPORT GDExtensionBool aoi_library_init(
 	GDExtensionInterfaceGetProcAddress p_get_proc_address,
 	GDExtensionClassLibraryPtr p_library,
 	GDExtensionInitialization* r_initialization
