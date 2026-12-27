@@ -4,251 +4,244 @@
 #include "core/sculpt.h"
 #include "io/mesh_io.h"
 
+#include <string>
 #include <vector>
 
 namespace studio {
 
 namespace {
 
-inline MeshStore* store_from(void* inst) {
-	// First member of Kernel is MeshStore; route via explicit accessor friend? Better: helper struct via static_cast
-	return reinterpret_cast<MeshStore*>(inst);
+GDExtensionObjectPtr create_kernel(void* /*p_class_userdata*/, GDExtensionBool /*p_notify_postinitialize*/) {
+	auto* inst = new Kernel();
+	return gdext::create_object(Kernel::PARENT_NAME, Kernel::CLASS_NAME, inst);
 }
 
-void m_version(void*, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret) {
-	gdext::write_string(r_ret, "Kernel C++20 v1.0.0");
+void free_kernel(void* /*p_class_userdata*/, GDExtensionClassInstancePtr p_instance) {
+	delete static_cast<Kernel*>(p_instance);
 }
 
-void m_memory_bytes(void* inst, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret) {
-	gdext::write_int(r_ret, static_cast<int64_t>(store_from(inst)->total_memory_bytes()));
+inline Kernel* as_kernel(void* inst) {
+	return static_cast<Kernel*>(inst);
 }
 
-void m_create_mesh(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	if (argc < 4) { gdext::write_int(r_ret, 0); return; }
+void m_get_kernel_version(void* /*inst*/, const GDExtensionConstVariantPtr* /*args*/, GDExtensionInt /*argc*/, GDExtensionVariantPtr ret) {
+	gdext::write_string(ret, "Kernel C++20 v1.0.0");
+}
+
+void m_get_memory_bytes(void* inst, const GDExtensionConstVariantPtr* /*args*/, GDExtensionInt /*argc*/, GDExtensionVariantPtr ret) {
+	gdext::write_int(ret, static_cast<int64_t>(as_kernel(inst)->store.total_memory_bytes()));
+}
+
+void m_create_mesh(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 4) {
+		gdext::write_int(ret, 0);
+		return;
+	}
 	const std::vector<Vec3> pos = gdext::read_packed_vec3(args[0]);
 	const std::vector<Vec2> uvs = gdext::read_packed_vec2(args[1]);
-	const std::vector<int32_t> quads = gdext::read_packed_i32(args[2]);
-	const std::vector<int32_t> tris = gdext::read_packed_i32(args[3]);
+	const std::vector<int32_t> q_idx = gdext::read_packed_i32(args[2]);
+	const std::vector<int32_t> t_idx = gdext::read_packed_i32(args[3]);
+
 	std::vector<std::vector<int32_t>> polys;
-	polys.reserve((quads.size() / 4) + (tris.size() / 3));
-	for (size_t i = 0; i + 3 < quads.size(); i += 4) polys.push_back({quads[i], quads[i + 1], quads[i + 2], quads[i + 3]});
-	for (size_t i = 0; i + 2 < tris.size(); i += 3) polys.push_back({tris[i], tris[i + 1], tris[i + 2]});
-	gdext::write_int(r_ret, store_from(inst)->create_mesh(pos, uvs, polys));
-}
-
-void m_destroy_mesh(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr) {
-	if (argc >= 1) store_from(inst)->destroy_mesh(gdext::read_int(args[0]));
-}
-
-void m_is_valid(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	gdext::write_bool(r_ret, argc >= 1 && store_from(inst)->is_valid(gdext::read_int(args[0])));
-}
-
-void m_build_solid_vertices(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	std::vector<Vec3> out;
-	if (argc >= 3) {
-		const MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) out = s->mesh.build_render_buffers(gdext::read_bool(args[1]), gdext::read_float(args[2])).vertices;
+	polys.reserve((q_idx.size() / 4) + (t_idx.size() / 3));
+	for (size_t i = 0; i + 3 < q_idx.size(); i += 4) {
+		polys.push_back({q_idx[i], q_idx[i + 1], q_idx[i + 2], q_idx[i + 3]});
 	}
-	gdext::write_packed_vec3(r_ret, out);
-}
-
-void m_build_solid_normals(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	std::vector<Vec3> out;
-	if (argc >= 3) {
-		const MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) out = s->mesh.build_render_buffers(gdext::read_bool(args[1]), gdext::read_float(args[2])).normals;
+	for (size_t i = 0; i + 2 < t_idx.size(); i += 3) {
+		polys.push_back({t_idx[i], t_idx[i + 1], t_idx[i + 2]});
 	}
-	gdext::write_packed_vec3(r_ret, out);
+	gdext::write_int(ret, as_kernel(inst)->store.create_mesh(pos, uvs, polys));
 }
 
-void m_build_solid_uvs(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	std::vector<Vec2> out;
-	if (argc >= 3) {
-		const MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) out = s->mesh.build_render_buffers(gdext::read_bool(args[1]), gdext::read_float(args[2])).uvs;
+void m_destroy_mesh(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr /*ret*/) {
+	if (argc >= 1) as_kernel(inst)->store.destroy_mesh(gdext::read_int(args[0]));
+}
+
+void m_is_mesh_valid(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	gdext::write_bool(ret, argc >= 1 && as_kernel(inst)->store.is_valid(gdext::read_int(args[0])));
+}
+
+void m_build_solid_vertices(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 3) { gdext::write_packed_vec3(ret, {}); return; }
+	const MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_packed_vec3(ret, {}); return; }
+	const RenderBuffers buf = slot->mesh.build_render_buffers(gdext::read_bool(args[1]), gdext::read_float(args[2]));
+	gdext::write_packed_vec3(ret, buf.vertices);
+}
+
+void m_build_solid_normals(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 3) { gdext::write_packed_vec3(ret, {}); return; }
+	const MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_packed_vec3(ret, {}); return; }
+	const RenderBuffers buf = slot->mesh.build_render_buffers(gdext::read_bool(args[1]), gdext::read_float(args[2]));
+	gdext::write_packed_vec3(ret, buf.normals);
+}
+
+void m_build_solid_uvs(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 3) { gdext::write_packed_vec2(ret, {}); return; }
+	const MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_packed_vec2(ret, {}); return; }
+	const RenderBuffers buf = slot->mesh.build_render_buffers(gdext::read_bool(args[1]), gdext::read_float(args[2]));
+	gdext::write_packed_vec2(ret, buf.uvs);
+}
+
+void m_build_solid_indices(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 3) { gdext::write_packed_i32(ret, {}); return; }
+	const MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_packed_i32(ret, {}); return; }
+	const RenderBuffers buf = slot->mesh.build_render_buffers(gdext::read_bool(args[1]), gdext::read_float(args[2]));
+	gdext::write_packed_i32(ret, buf.indices);
+}
+
+void m_build_wire_segments(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 1) { gdext::write_packed_vec3(ret, {}); return; }
+	const MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	gdext::write_packed_vec3(ret, slot ? slot->mesh.build_wire_segments() : std::vector<Vec3>{});
+}
+
+void m_build_outline_normals(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 1) { gdext::write_packed_vec3(ret, {}); return; }
+	const MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	gdext::write_packed_vec3(ret, slot ? slot->mesh.build_welded_outline_normals() : std::vector<Vec3>{});
+}
+
+void m_get_topology_stats(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 1) { gdext::write_packed_i32(ret, {}); return; }
+	const MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_packed_i32(ret, {}); return; }
+	gdext::write_packed_i32(ret, {
+		static_cast<int32_t>(slot->mesh.verts.size()),
+		slot->mesh.edge_count,
+		static_cast<int32_t>(slot->mesh.faces.size()),
+		slot->mesh.triangle_count()
+	});
+}
+
+void m_rebuild_bvh(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr /*ret*/) {
+	if (argc < 1) return;
+	Kernel* k = as_kernel(inst);
+	MeshSlot* slot = k->store.get_slot(gdext::read_int(args[0]));
+	if (slot) {
+		slot->bvh_dirty = true;
+		k->store.ensure_bvh(slot);
 	}
-	gdext::write_packed_vec2(r_ret, out);
 }
 
-void m_build_solid_indices(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	std::vector<int32_t> out;
-	if (argc >= 3) {
-		const MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) out = s->mesh.build_render_buffers(gdext::read_bool(args[1]), gdext::read_float(args[2])).indices;
-	}
-	gdext::write_packed_i32(r_ret, out);
-}
-
-void m_build_wire_segments(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	std::vector<Vec3> out;
-	if (argc >= 1) {
-		const MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) out = s->mesh.build_wire_segments();
-	}
-	gdext::write_packed_vec3(r_ret, out);
-}
-
-void m_build_outline_normals(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	std::vector<Vec3> out;
-	if (argc >= 1) {
-		const MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) out = s->mesh.build_welded_outline_normals();
-	}
-	gdext::write_packed_vec3(r_ret, out);
-}
-
-void m_stats(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	std::vector<int32_t> out;
-	if (argc >= 1) {
-		const MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) {
-			out = {
-				static_cast<int32_t>(s->mesh.verts.size()),
-				s->mesh.edge_count,
-				static_cast<int32_t>(s->mesh.faces.size()),
-				s->mesh.triangle_count()
-			};
-		}
-	}
-	gdext::write_packed_i32(r_ret, out);
-}
-
-void m_raycast(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
+void m_raycast_mesh(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
 	std::vector<float> out = {0.0f, -1.0f, -1.0f};
 	if (argc >= 3) {
-		MeshStore* st = store_from(inst);
-		MeshSlot* s = st->get_slot(gdext::read_int(args[0]));
-		if (s && s->bvh) {
-			st->ensure_bvh(s);
-			const RayHit hit = s->bvh->raycast(gdext::read_vec3(args[1]), gdext::read_vec3(args[2]));
+		Kernel* k = as_kernel(inst);
+		MeshSlot* slot = k->store.get_slot(gdext::read_int(args[0]));
+		if (slot) {
+			k->store.ensure_bvh(slot);
+			const RayHit hit = slot->bvh->raycast(gdext::read_vec3(args[1]), gdext::read_vec3(args[2]));
 			if (hit.hit) {
-				out = {1.0f, hit.distance, static_cast<float>(hit.face_index)};
+				out[0] = 1.0f;
+				out[1] = hit.distance;
+				out[2] = static_cast<float>(hit.face_index);
 			}
 		}
 	}
-	gdext::write_packed_f32(r_ret, out);
+	gdext::write_packed_f32(ret, out);
 }
 
-void m_extrude(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	bool ok = false;
-	if (argc >= 3) {
-		MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) {
-			ok = Modeling::extrude_faces(s->mesh, gdext::read_packed_i32(args[1]), gdext::read_float(args[2]));
-			if (ok) s->bvh_dirty = true;
-		}
-	}
-	gdext::write_bool(r_ret, ok);
+void m_query_vertices_in_radius(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 3) { gdext::write_packed_i32(ret, {}); return; }
+	const MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot || !slot->bvh) { gdext::write_packed_i32(ret, {}); return; }
+	gdext::write_packed_i32(ret, slot->bvh->query_vertices_in_radius(slot->mesh, gdext::read_vec3(args[1]), gdext::read_float(args[2])));
 }
 
-void m_inset(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	bool ok = false;
-	if (argc >= 4) {
-		MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) {
-			ok = Modeling::inset_faces(s->mesh, gdext::read_packed_i32(args[1]), gdext::read_float(args[2]), gdext::read_float(args[3]));
-			if (ok) s->bvh_dirty = true;
-		}
-	}
-	gdext::write_bool(r_ret, ok);
+void m_extrude_faces(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 3) { gdext::write_bool(ret, false); return; }
+	MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_bool(ret, false); return; }
+	const bool ok = Modeling::extrude_faces(slot->mesh, gdext::read_packed_i32(args[1]), gdext::read_float(args[2]));
+	if (ok) slot->bvh_dirty = true;
+	gdext::write_bool(ret, ok);
 }
 
-void m_subdivide(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	bool ok = false;
-	if (argc >= 2) {
-		MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) {
-			ok = Modeling::subdivide_catmull_clark(s->mesh, static_cast<int32_t>(gdext::read_int(args[1])));
-			if (ok) s->bvh_dirty = true;
-		}
-	}
-	gdext::write_bool(r_ret, ok);
+void m_inset_faces(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 4) { gdext::write_bool(ret, false); return; }
+	MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_bool(ret, false); return; }
+	const bool ok = Modeling::inset_faces(slot->mesh, gdext::read_packed_i32(args[1]), gdext::read_float(args[2]), gdext::read_float(args[3]));
+	if (ok) slot->bvh_dirty = true;
+	gdext::write_bool(ret, ok);
 }
 
-void m_weld(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	int32_t removed = 0;
-	if (argc >= 2) {
-		MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) {
-			removed = Modeling::weld_vertices_by_distance(s->mesh, gdext::read_float(args[1]));
-			if (removed > 0) s->bvh_dirty = true;
-		}
-	}
-	gdext::write_int(r_ret, removed);
+void m_subdivide_catmull_clark(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 2) { gdext::write_bool(ret, false); return; }
+	MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_bool(ret, false); return; }
+	const bool ok = Modeling::subdivide_catmull_clark(slot->mesh, static_cast<int32_t>(gdext::read_int(args[1])));
+	if (ok) slot->bvh_dirty = true;
+	gdext::write_bool(ret, ok);
 }
 
-void m_sculpt(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	bool ok = false;
-	if (argc >= 7) {
-		MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) {
-			ok = Sculpt::apply_brush(
-				s->mesh,
-				static_cast<int32_t>(gdext::read_int(args[1])),
-				gdext::read_vec3(args[2]),
-				gdext::read_vec3(args[3]),
-				gdext::read_vec3(args[4]),
-				gdext::read_float(args[5]),
-				gdext::read_float(args[6])
-			);
-			if (ok) s->bvh_dirty = true;
-		}
-	}
-	gdext::write_bool(r_ret, ok);
+void m_weld_vertices_by_distance(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 2) { gdext::write_int(ret, 0); return; }
+	MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_int(ret, 0); return; }
+	const int32_t removed = Modeling::weld_vertices_by_distance(slot->mesh, gdext::read_float(args[1]));
+	if (removed > 0) slot->bvh_dirty = true;
+	gdext::write_int(ret, removed);
 }
 
-void m_import_obj(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	int64_t handle = 0;
-	if (argc >= 1) {
-		BMesh temp;
-		if (MeshIO::parse_obj(gdext::read_string(args[0]), temp)) {
-			std::vector<std::vector<int32_t>> polys;
-			polys.reserve(temp.faces.size());
-			for (size_t fi = 0; fi < temp.faces.size(); ++fi) polys.push_back(temp.get_face_verts(static_cast<int32_t>(fi)));
-			handle = store_from(inst)->create_mesh(temp.positions, temp.uvs, polys);
-		}
-	}
-	gdext::write_int(r_ret, handle);
+void m_apply_sculpt_brush(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 7) { gdext::write_bool(ret, false); return; }
+	MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_bool(ret, false); return; }
+	const bool ok = Sculpt::apply_brush(
+		slot->mesh,
+		static_cast<int32_t>(gdext::read_int(args[1])),
+		gdext::read_vec3(args[2]),
+		gdext::read_vec3(args[3]),
+		gdext::read_vec3(args[4]),
+		gdext::read_float(args[5]),
+		gdext::read_float(args[6])
+	);
+	if (ok) slot->bvh_dirty = true;
+	gdext::write_bool(ret, ok);
 }
 
-void m_export_obj(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	std::string out;
-	if (argc >= 1) {
-		const MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) out = MeshIO::serialize_obj(s->mesh);
+void m_import_obj_text(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 1) { gdext::write_int(ret, 0); return; }
+	BMesh temp;
+	if (!MeshIO::parse_obj_from_memory(gdext::read_string(args[0]), temp)) {
+		gdext::write_int(ret, 0);
+		return;
 	}
-	gdext::write_string(r_ret, out);
+	std::vector<std::vector<int32_t>> polys;
+	polys.reserve(temp.faces.size());
+	for (size_t fi = 0; fi < temp.faces.size(); ++fi) {
+		polys.push_back(temp.get_face_verts(static_cast<int32_t>(fi)));
+	}
+	gdext::write_int(ret, as_kernel(inst)->store.create_mesh(temp.positions, temp.uvs, polys));
 }
 
-void m_optimize(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret) {
-	bool ok = false;
-	if (argc >= 1) {
-		MeshSlot* s = store_from(inst)->get_slot(gdext::read_int(args[0]));
-		if (s) {
-			ok = MeshIO::optimize_cache(s->mesh);
-			if (ok) s->bvh_dirty = true;
-		}
-	}
-	gdext::write_bool(r_ret, ok);
+void m_export_obj_text(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 1) { gdext::write_string(ret, ""); return; }
+	const MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	gdext::write_string(ret, slot ? MeshIO::serialize_obj_to_memory(slot->mesh) : "");
+}
+
+void m_optimize_vertex_cache(void* inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr ret) {
+	if (argc < 1) { gdext::write_bool(ret, false); return; }
+	MeshSlot* slot = as_kernel(inst)->store.get_slot(gdext::read_int(args[0]));
+	if (!slot) { gdext::write_bool(ret, false); return; }
+	const bool ok = MeshIO::optimize_mesh_topology(slot->mesh);
+	if (ok) slot->bvh_dirty = true;
+	gdext::write_bool(ret, ok);
 }
 
 } // namespace
 
-GDExtensionObjectPtr Kernel::create_instance(void*, GDExtensionBool) {
-	Kernel* inst = new Kernel();
-	return gdext::create_object("RefCounted", CLASS_NAME, inst);
-}
+void Kernel::register_to_engine() {
+	gdext::register_class(CLASS_NAME, PARENT_NAME, create_kernel, free_kernel);
 
-void Kernel::free_instance(void*, GDExtensionClassInstancePtr instance) {
-	delete static_cast<Kernel*>(instance);
-}
-
-void Kernel::register_class_and_methods() {
-	gdext::register_class(CLASS_NAME, "RefCounted", &Kernel::create_instance, &Kernel::free_instance);
-
-	gdext::bind_method(CLASS_NAME, "get_kernel_version", m_version, GDEXTENSION_VARIANT_TYPE_STRING, nullptr, 0);
-	gdext::bind_method(CLASS_NAME, "get_memory_bytes", m_memory_bytes, GDEXTENSION_VARIANT_TYPE_INT, nullptr, 0);
+	gdext::bind_method(CLASS_NAME, "get_kernel_version", m_get_kernel_version, GDEXTENSION_VARIANT_TYPE_STRING, nullptr, 0);
+	gdext::bind_method(CLASS_NAME, "get_memory_bytes", m_get_memory_bytes, GDEXTENSION_VARIANT_TYPE_INT, nullptr, 0);
 
 	const gdext::ParamSpec p_create[] = {
 		{"positions", GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY},
@@ -260,12 +253,13 @@ void Kernel::register_class_and_methods() {
 
 	const gdext::ParamSpec p_h[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}};
 	gdext::bind_method(CLASS_NAME, "destroy_mesh", m_destroy_mesh, GDEXTENSION_VARIANT_TYPE_NIL, p_h, 1);
-	gdext::bind_method(CLASS_NAME, "is_mesh_valid", m_is_valid, GDEXTENSION_VARIANT_TYPE_BOOL, p_h, 1);
+	gdext::bind_method(CLASS_NAME, "is_mesh_valid", m_is_mesh_valid, GDEXTENSION_VARIANT_TYPE_BOOL, p_h, 1);
 	gdext::bind_method(CLASS_NAME, "build_wire_segments", m_build_wire_segments, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, p_h, 1);
 	gdext::bind_method(CLASS_NAME, "build_outline_normals", m_build_outline_normals, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, p_h, 1);
-	gdext::bind_method(CLASS_NAME, "get_topology_stats", m_stats, GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY, p_h, 1);
-	gdext::bind_method(CLASS_NAME, "export_obj_text", m_export_obj, GDEXTENSION_VARIANT_TYPE_STRING, p_h, 1);
-	gdext::bind_method(CLASS_NAME, "optimize_vertex_cache", m_optimize, GDEXTENSION_VARIANT_TYPE_BOOL, p_h, 1);
+	gdext::bind_method(CLASS_NAME, "get_topology_stats", m_get_topology_stats, GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY, p_h, 1);
+	gdext::bind_method(CLASS_NAME, "rebuild_bvh", m_rebuild_bvh, GDEXTENSION_VARIANT_TYPE_NIL, p_h, 1);
+	gdext::bind_method(CLASS_NAME, "export_obj_text", m_export_obj_text, GDEXTENSION_VARIANT_TYPE_STRING, p_h, 1);
+	gdext::bind_method(CLASS_NAME, "optimize_vertex_cache", m_optimize_vertex_cache, GDEXTENSION_VARIANT_TYPE_BOOL, p_h, 1);
 
 	const gdext::ParamSpec p_render[] = {
 		{"handle", GDEXTENSION_VARIANT_TYPE_INT},
@@ -282,36 +276,43 @@ void Kernel::register_class_and_methods() {
 		{"local_origin", GDEXTENSION_VARIANT_TYPE_VECTOR3},
 		{"local_dir", GDEXTENSION_VARIANT_TYPE_VECTOR3},
 	};
-	gdext::bind_method(CLASS_NAME, "raycast_mesh", m_raycast, GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT32_ARRAY, p_ray, 3);
+	gdext::bind_method(CLASS_NAME, "raycast_mesh", m_raycast_mesh, GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT32_ARRAY, p_ray, 3);
 
-	const gdext::ParamSpec p_extrude[] = {
+	const gdext::ParamSpec p_rad[] = {
+		{"handle", GDEXTENSION_VARIANT_TYPE_INT},
+		{"local_center", GDEXTENSION_VARIANT_TYPE_VECTOR3},
+		{"radius", GDEXTENSION_VARIANT_TYPE_FLOAT},
+	};
+	gdext::bind_method(CLASS_NAME, "query_vertices_in_radius", m_query_vertices_in_radius, GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY, p_rad, 3);
+
+	const gdext::ParamSpec p_ext[] = {
 		{"handle", GDEXTENSION_VARIANT_TYPE_INT},
 		{"face_indices", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY},
 		{"distance", GDEXTENSION_VARIANT_TYPE_FLOAT},
 	};
-	gdext::bind_method(CLASS_NAME, "extrude_faces", m_extrude, GDEXTENSION_VARIANT_TYPE_BOOL, p_extrude, 3);
+	gdext::bind_method(CLASS_NAME, "extrude_faces", m_extrude_faces, GDEXTENSION_VARIANT_TYPE_BOOL, p_ext, 3);
 
-	const gdext::ParamSpec p_inset[] = {
+	const gdext::ParamSpec p_ins[] = {
 		{"handle", GDEXTENSION_VARIANT_TYPE_INT},
 		{"face_indices", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY},
 		{"thickness", GDEXTENSION_VARIANT_TYPE_FLOAT},
 		{"depth", GDEXTENSION_VARIANT_TYPE_FLOAT},
 	};
-	gdext::bind_method(CLASS_NAME, "inset_faces", m_inset, GDEXTENSION_VARIANT_TYPE_BOOL, p_inset, 4);
+	gdext::bind_method(CLASS_NAME, "inset_faces", m_inset_faces, GDEXTENSION_VARIANT_TYPE_BOOL, p_ins, 4);
 
-	const gdext::ParamSpec p_subdiv[] = {
+	const gdext::ParamSpec p_sub[] = {
 		{"handle", GDEXTENSION_VARIANT_TYPE_INT},
 		{"levels", GDEXTENSION_VARIANT_TYPE_INT},
 	};
-	gdext::bind_method(CLASS_NAME, "subdivide_catmull_clark", m_subdivide, GDEXTENSION_VARIANT_TYPE_BOOL, p_subdiv, 2);
+	gdext::bind_method(CLASS_NAME, "subdivide_catmull_clark", m_subdivide_catmull_clark, GDEXTENSION_VARIANT_TYPE_BOOL, p_sub, 2);
 
 	const gdext::ParamSpec p_weld[] = {
 		{"handle", GDEXTENSION_VARIANT_TYPE_INT},
 		{"threshold", GDEXTENSION_VARIANT_TYPE_FLOAT},
 	};
-	gdext::bind_method(CLASS_NAME, "weld_vertices_by_distance", m_weld, GDEXTENSION_VARIANT_TYPE_INT, p_weld, 2);
+	gdext::bind_method(CLASS_NAME, "weld_vertices_by_distance", m_weld_vertices_by_distance, GDEXTENSION_VARIANT_TYPE_INT, p_weld, 2);
 
-	const gdext::ParamSpec p_sculpt[] = {
+	const gdext::ParamSpec p_sc[] = {
 		{"handle", GDEXTENSION_VARIANT_TYPE_INT},
 		{"brush_mode", GDEXTENSION_VARIANT_TYPE_INT},
 		{"local_hit", GDEXTENSION_VARIANT_TYPE_VECTOR3},
@@ -320,10 +321,10 @@ void Kernel::register_class_and_methods() {
 		{"radius", GDEXTENSION_VARIANT_TYPE_FLOAT},
 		{"strength", GDEXTENSION_VARIANT_TYPE_FLOAT},
 	};
-	gdext::bind_method(CLASS_NAME, "apply_sculpt_brush", m_sculpt, GDEXTENSION_VARIANT_TYPE_BOOL, p_sculpt, 7);
+	gdext::bind_method(CLASS_NAME, "apply_sculpt_brush", m_apply_sculpt_brush, GDEXTENSION_VARIANT_TYPE_BOOL, p_sc, 7);
 
 	const gdext::ParamSpec p_obj[] = {{"obj_text", GDEXTENSION_VARIANT_TYPE_STRING}};
-	gdext::bind_method(CLASS_NAME, "import_obj_text", m_import_obj, GDEXTENSION_VARIANT_TYPE_INT, p_obj, 1);
+	gdext::bind_method(CLASS_NAME, "import_obj_text", m_import_obj_text, GDEXTENSION_VARIANT_TYPE_INT, p_obj, 1);
 }
 
 } // namespace studio
