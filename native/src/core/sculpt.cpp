@@ -49,40 +49,39 @@ bool Sculpt::apply_brush(
 		plane_avg /= static_cast<float>(affected.size());
 	}
 
+	std::vector<std::unordered_set<int32_t>> vert_neighbors;
+	if (mode == SculptBrush::SMOOTH) {
+		vert_neighbors.resize(v_count);
+		for (const BMHalfEdge& he : mesh.half_edges) {
+			if (he.next >= 0 && he.vert >= 0) {
+				const int32_t nb = mesh.half_edges[he.next].vert;
+				if (nb >= 0) {
+					vert_neighbors[he.vert].insert(nb);
+					vert_neighbors[nb].insert(he.vert);
+				}
+			}
+		}
+	}
+
+	const Vec3 unit_nrm = normalize_safe(local_normal);
 	for (int32_t vi : affected) {
 		const Vec3& p = mesh.positions[vi];
 		const float dist = length(p - local_hit);
-		const float w = smooth_falloff(dist, radius) * strength;
+		const float f = smooth_falloff(dist, radius);
+		const float w = f * strength;
 
 		switch (mode) {
 			case SculptBrush::DRAW:
-				next_pos[vi] = p + local_normal * w;
+				next_pos[vi] = p + unit_nrm * w;
 				break;
 			case SculptBrush::CLAY: {
-				const float signed_d = dot(p - plane_avg, local_normal);
-				const Vec3 projected = p - local_normal * (signed_d * 0.45f);
-				next_pos[vi] = projected + local_normal * w;
+				const float signed_d = dot(p - plane_avg, unit_nrm);
+				const Vec3 projected = p - unit_nrm * (signed_d * 0.45f);
+				next_pos[vi] = projected + unit_nrm * w;
 				break;
 			}
 			case SculptBrush::SMOOTH: {
-				std::unordered_set<int32_t> nbs;
-				for (const BMFace& f : mesh.faces) {
-					int32_t cur = f.half_edge;
-					bool has_v = false;
-					for (int32_t k = 0; k < f.vert_count && cur >= 0; ++k) {
-						if (mesh.half_edges[cur].vert == vi) {
-							has_v = true;
-							break;
-						}
-						cur = mesh.half_edges[cur].next;
-					}
-					if (has_v) {
-						const int32_t prev_he = mesh.half_edges[cur].prev;
-						const int32_t next_he = mesh.half_edges[cur].next;
-						if (prev_he >= 0) nbs.insert(mesh.half_edges[prev_he].vert);
-						if (next_he >= 0) nbs.insert(mesh.half_edges[next_he].vert);
-					}
-				}
+				const auto& nbs = vert_neighbors[vi];
 				if (!nbs.empty()) {
 					Vec3 avg(0.0f);
 					for (int32_t nb : nbs) avg += mesh.positions[nb];
@@ -95,7 +94,7 @@ bool Sculpt::apply_brush(
 				next_pos[vi] = p + vert_nrms[vi] * w;
 				break;
 			case SculptBrush::GRAB:
-				next_pos[vi] = p + local_delta * smooth_falloff(dist, radius);
+				next_pos[vi] = p + local_delta * f;
 				break;
 			case SculptBrush::PINCH:
 				next_pos[vi] = lerp(p, local_hit, std::clamp(w, 0.0f, 0.5f));
