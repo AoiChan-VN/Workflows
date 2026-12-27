@@ -22,7 +22,7 @@ if(NOT MESHOPT_SOURCES)
     message(FATAL_ERROR "Missing vendor/meshoptimizer/*.cpp. Run .github/workflows/build.yml fetch-vendor first.")
 endif()
 
-set(ENGINE_SOURCES
+set(ENGINE_CORE_SOURCES
     src/math.cpp
     src/mesh.cpp
     src/modeling.cpp
@@ -33,13 +33,12 @@ set(ENGINE_SOURCES
     src/io_obj.cpp
     src/io_gltf.cpp
     src/io_fbx.cpp
-    src/api.cpp
     vendor/ufbx/ufbx.c
     vendor/ufbx_write/ufbx_write.c
     ${MESHOPT_SOURCES}
 )
 
-add_library(engine_core OBJECT ${ENGINE_SOURCES})
+add_library(engine_core OBJECT ${ENGINE_CORE_SOURCES})
 
 target_include_directories(engine_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -55,7 +54,6 @@ target_include_directories(engine_core SYSTEM PRIVATE
 )
 
 target_compile_definitions(engine_core PRIVATE
-    ENGINE_EXPORTS
     NO_THREADED_BUILDS
     NO_DOUBLE_PRECISION_SUPPORT
 )
@@ -89,9 +87,19 @@ endif()
 set(OUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bin/${ENGINE_PLATFORM}")
 
 # 1. Pure C ABI shared library (standalone SDK)
-add_library(engine SHARED $<TARGET_OBJECTS:engine_core>)
+add_library(engine SHARED src/api.cpp $<TARGET_OBJECTS:engine_core>)
 target_include_directories(engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-if(NOT MSVC)
+target_compile_definitions(engine PRIVATE ENGINE_EXPORTS)
+if(MSVC)
+    target_compile_definitions(engine PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    target_compile_options(engine PRIVATE /W3 /utf-8 /permissive- $<$<CONFIG:Release>:/O2>)
+else()
+    target_compile_options(engine PRIVATE
+        -fvisibility=hidden
+        -fstack-protector-strong
+        -Wall -Wextra -Werror=return-type -Wno-unused-parameter
+        $<$<CONFIG:Release>:-O3 -D_FORTIFY_SOURCE=2>
+    )
     target_link_libraries(engine PRIVATE m)
 endif()
 set_target_properties(engine PROPERTIES
@@ -103,7 +111,7 @@ set_target_properties(engine PROPERTIES
 
 # 2. Godot 4.8-stable GDExtension shared library (self-contained)
 if(ENGINE_BUILD_GODOT)
-    add_library(engine_godot SHARED src/godot_bridge.cpp $<TARGET_OBJECTS:engine_core>)
+    add_library(engine_godot SHARED src/godot_bridge.cpp src/api.cpp $<TARGET_OBJECTS:engine_core>)
     target_include_directories(engine_godot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_include_directories(engine_godot SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/godot")
     target_compile_definitions(engine_godot PRIVATE ENGINE_EXPORTS)
@@ -130,11 +138,12 @@ endif()
 # 3. Automated CTest suite
 if(ENGINE_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
-    add_executable(engine_test tests/main.cpp $<TARGET_OBJECTS:engine_core>)
+    add_executable(engine_test tests/main.cpp src/api.cpp $<TARGET_OBJECTS:engine_core>)
     target_include_directories(engine_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_compile_definitions(engine_test PRIVATE ENGINE_EXPORTS)
     if(MSVC)
         target_compile_definitions(engine_test PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+        target_compile_options(engine_test PRIVATE /W3 /utf-8 /permissive-)
     else()
         target_link_libraries(engine_test PRIVATE m)
     endif()
