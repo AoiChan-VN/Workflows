@@ -1,6 +1,6 @@
-#include "core/aoi_mesh_store.h"
+#include "core/mesh_store.h"
 
-namespace aoi {
+namespace studio {
 
 namespace {
 
@@ -16,9 +16,9 @@ inline void unpack_handle(int64_t handle, uint32_t& out_index, uint32_t& out_gen
 
 } // namespace
 
-int64_t AoiMeshStore::create_mesh(
-	const std::vector<glm::vec3>& pos,
-	const std::vector<glm::vec2>& uv,
+int64_t MeshStore::create_mesh(
+	const std::vector<Vec3>& pos,
+	const std::vector<Vec2>& uv,
 	const std::vector<std::vector<int32_t>>& polys
 ) {
 	uint32_t idx = 0;
@@ -33,13 +33,13 @@ int64_t AoiMeshStore::create_mesh(
 
 	MeshSlot& slot = _slots[idx];
 	slot.occupied = true;
-	if (!slot.bvh) slot.bvh = std::make_unique<AoiBvh>();
+	if (!slot.bvh) slot.bvh = std::make_unique<Bvh>();
 	slot.mesh.build_from_polygons(pos, uv, polys);
 	slot.bvh_dirty = true;
 	return pack_handle(idx, slot.generation);
 }
 
-void AoiMeshStore::destroy_mesh(int64_t handle) {
+void MeshStore::destroy_mesh(int64_t handle) {
 	MeshSlot* slot = get_slot(handle);
 	if (slot == nullptr) return;
 	uint32_t idx = 0, gen = 0;
@@ -52,11 +52,11 @@ void AoiMeshStore::destroy_mesh(int64_t handle) {
 	_free_indices.push_back(idx);
 }
 
-bool AoiMeshStore::is_valid(int64_t handle) const {
+bool MeshStore::is_valid(int64_t handle) const {
 	return get_slot(handle) != nullptr;
 }
 
-MeshSlot* AoiMeshStore::get_slot(int64_t handle) {
+MeshSlot* MeshStore::get_slot(int64_t handle) {
 	if (handle <= 0) return nullptr;
 	uint32_t idx = 0, gen = 0;
 	unpack_handle(handle, idx, gen);
@@ -65,7 +65,7 @@ MeshSlot* AoiMeshStore::get_slot(int64_t handle) {
 	return (slot.occupied && slot.generation == gen) ? &slot : nullptr;
 }
 
-const MeshSlot* AoiMeshStore::get_slot(int64_t handle) const {
+const MeshSlot* MeshStore::get_slot(int64_t handle) const {
 	if (handle <= 0) return nullptr;
 	uint32_t idx = 0, gen = 0;
 	unpack_handle(handle, idx, gen);
@@ -74,14 +74,14 @@ const MeshSlot* AoiMeshStore::get_slot(int64_t handle) const {
 	return (slot.occupied && slot.generation == gen) ? &slot : nullptr;
 }
 
-void AoiMeshStore::ensure_bvh(MeshSlot* slot) {
+void MeshStore::ensure_bvh(MeshSlot* slot) {
 	if (slot != nullptr && slot->bvh_dirty && slot->bvh) {
 		slot->bvh->rebuild(slot->mesh);
 		slot->bvh_dirty = false;
 	}
 }
 
-size_t AoiMeshStore::total_memory_bytes() const {
+size_t MeshStore::total_memory_bytes() const {
 	size_t total = _slots.capacity() * sizeof(MeshSlot);
 	for (const MeshSlot& slot : _slots) {
 		if (slot.occupied) {
@@ -92,4 +92,4 @@ size_t AoiMeshStore::total_memory_bytes() const {
 	return total;
 }
 
-} // namespace aoi
+} // namespace studio
