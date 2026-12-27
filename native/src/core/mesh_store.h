@@ -1,28 +1,29 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
-#include "core/aoi_bmesh.h"
-#include "accel/aoi_bvh.h"
+#include "core/bmesh.h"
+#include "accel/bvh.h"
 
-namespace aoi {
+namespace studio {
 
 struct MeshSlot {
 	uint32_t generation = 1;
 	bool occupied = false;
-	AoiBMesh mesh;
-	std::unique_ptr<AoiBvh> bvh;
+	BMesh mesh;
+	std::unique_ptr<Bvh> bvh;
 	bool bvh_dirty = true;
 };
 
-class AoiMeshStore {
+class MeshStore {
 public:
 	static constexpr uint32_t MAX_SLOTS = 65536;
 
 	int64_t create_mesh(
-		const std::vector<glm::vec3>& pos,
-		const std::vector<glm::vec2>& uv,
+		const std::vector<Vec3>& pos,
+		const std::vector<Vec2>& uv,
 		const std::vector<std::vector<int32_t>>& polys
 	);
 	void destroy_mesh(int64_t handle);
@@ -37,4 +38,4 @@ private:
 	std::vector<uint32_t> _free_indices;
 };
 
-} // namespace aoi
+} // namespace studio
