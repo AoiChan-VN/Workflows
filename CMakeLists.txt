@@ -11,6 +11,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(ENGINE_PLATFORM "linux" CACHE STRING "Target platform: android, linux, windows")
 set(ENGINE_MODE "release" CACHE STRING "Build mode: debug, release")
 set(ENGINE_ARCH "x86_64" CACHE STRING "Architecture: arm64, x86_64")
+option(ENGINE_BUILD_GODOT "Build Godot 4.8-stable GDExtension library (libengine_godot)" ON)
 option(ENGINE_BUILD_TESTS "Build and register unit/integration tests" ON)
 
 file(GLOB MESHOPT_SOURCES CONFIGURE_DEPENDS
@@ -84,13 +85,14 @@ else()
     )
 endif()
 
+set(OUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bin/${ENGINE_PLATFORM}")
+
+# 1. Pure C ABI shared library (standalone SDK)
 add_library(engine SHARED $<TARGET_OBJECTS:engine_core>)
 target_include_directories(engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 if(NOT MSVC)
     target_link_libraries(engine PRIVATE m)
 endif()
-
-set(OUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bin/${ENGINE_PLATFORM}")
 set_target_properties(engine PROPERTIES
     PREFIX ""
     LIBRARY_OUTPUT_DIRECTORY "${OUT_DIR}"
@@ -98,6 +100,33 @@ set_target_properties(engine PROPERTIES
     OUTPUT_NAME "libengine.${ENGINE_PLATFORM}.${ENGINE_MODE}.${ENGINE_ARCH}"
 )
 
+# 2. Godot 4.8-stable GDExtension shared library (self-contained, single header only!)
+if(ENGINE_BUILD_GODOT)
+    add_library(engine_godot SHARED src/godot_bridge.cpp $<TARGET_OBJECTS:engine_core>)
+    target_include_directories(engine_godot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_include_directories(engine_godot SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/godot")
+    target_compile_definitions(engine_godot PRIVATE ENGINE_EXPORTS)
+    if(MSVC)
+        target_compile_definitions(engine_godot PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+        target_compile_options(engine_godot PRIVATE /W3 /utf-8 /permissive- $<$<CONFIG:Release>:/O2>)
+    else()
+        target_compile_options(engine_godot PRIVATE
+            -fvisibility=hidden
+            -fstack-protector-strong
+            -Wall -Wextra -Werror=return-type -Wno-unused-parameter
+            $<$<CONFIG:Release>:-O3 -D_FORTIFY_SOURCE=2>
+        )
+        target_link_libraries(engine_godot PRIVATE m)
+    endif()
+    set_target_properties(engine_godot PROPERTIES
+        PREFIX ""
+        LIBRARY_OUTPUT_DIRECTORY "${OUT_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY "${OUT_DIR}"
+        OUTPUT_NAME "libengine_godot.${ENGINE_PLATFORM}.${ENGINE_MODE}.${ENGINE_ARCH}"
+    )
+endif()
+
+# 3. Automated CTest suite
 if(ENGINE_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
     add_executable(engine_test tests/main.cpp $<TARGET_OBJECTS:engine_core>)
