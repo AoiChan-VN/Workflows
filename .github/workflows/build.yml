@@ -1,4 +1,4 @@
-name: Build 3D Engine (.so / .dll)
+name: Build 3D Engine (.so / .dll) + Godot 4.8 GDExtension
 
 on:
   workflow_dispatch:
@@ -6,6 +6,7 @@ on:
     branches: ["main"]
     paths:
       - "CMakeLists.txt"
+      - "engine.gdextension"
       - "include/**"
       - "src/**"
       - "tests/**"
@@ -29,19 +30,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vendor
-          key: vendor-v2-${{ hashFiles('.github/workflows/build.yml') }}
+          key: vendor-v3-${{ hashFiles('.github/workflows/build.yml') }}
 
       - name: Download Vendor Sources (Tarball + Git Clone Fallback)
         if: steps.vendor-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           rm -rf vendor /tmp/vendor_stage
-          mkdir -p vendor/{tinybvh,meshoptimizer,cgltf,tinyobjloader,ufbx,ufbx_write} /tmp/vendor_stage
+          mkdir -p vendor/{godot,tinybvh,meshoptimizer,cgltf,tinyobjloader,ufbx,ufbx_write} /tmp/vendor_stage
 
           fetch_repo() {
             local name="$1"
             local repo="$2"
-            local ref_type="$3" # heads or tags
+            local ref_type="$3"
             local ref="$4"
             local stage="/tmp/vendor_stage/${name}"
             local tgz="/tmp/vendor_stage/${name}.tar.gz"
@@ -73,6 +74,10 @@ jobs:
             cp "${found}" "${dst_dir}/${fname}"
           }
 
+          # 0. Godot 4.8 C ABI single header ONLY (zero godot-cpp compilation!)
+          fetch_repo "godot_cpp" "godotengine/godot-cpp" "heads" "master"
+          copy_file "/tmp/vendor_stage/godot_cpp" "gdextension_interface.h" "vendor/godot"
+
           # 1. TinyBVH v1.9.2 (ALL 6 sibling headers)
           fetch_repo "tinybvh" "jbikker/tinybvh" "heads" "main"
           for f in tiny_bvh.h tiny_bvh_base.h tiny_bvh_x86_float.h tiny_bvh_x86_double.h tiny_bvh_arm_float.h tiny_bvh_arm_double.h; do
@@ -95,7 +100,7 @@ jobs:
           copy_file "/tmp/vendor_stage/cgltf" "cgltf.h" "vendor/cgltf"
           copy_file "/tmp/vendor_stage/cgltf" "cgltf_write.h" "vendor/cgltf"
 
-          # 4. tinyobjloader v2.0.1 (pinned release tag)
+          # 4. tinyobjloader v2.0.1
           fetch_repo "tinyobjloader" "tinyobjloader/tinyobjloader" "tags" "v2.0.1"
           copy_file "/tmp/vendor_stage/tinyobjloader" "tiny_obj_loader.h" "vendor/tinyobjloader"
 
@@ -154,7 +159,7 @@ jobs:
         with:
           ndk-version: r27c
 
-      - name: Build Shared Library
+      - name: Build Android Shared Libraries
         env:
           NDK_PATH: ${{ steps.ndk.outputs.ndk-path }}
         run: |
@@ -172,19 +177,21 @@ jobs:
             -DENGINE_PLATFORM=android \
             -DENGINE_MODE=${{ matrix.mode }} \
             -DENGINE_ARCH=${{ matrix.arch }} \
+            -DENGINE_BUILD_GODOT=ON \
             -DENGINE_BUILD_TESTS=OFF
           cmake --build build --parallel
 
-          SO_FILE="bin/android/libengine.android.${{ matrix.mode }}.${{ matrix.arch }}.so"
           if [ "${{ matrix.mode }}" = "release" ]; then
-            "${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "${SO_FILE}"
+            STRIP="${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+            "${STRIP}" --strip-unneeded "bin/android/libengine.android.release.${{ matrix.arch }}.so"
+            "${STRIP}" --strip-unneeded "bin/android/libengine_godot.android.release.${{ matrix.arch }}.so"
           fi
-          ls -lh "${SO_FILE}"
+          ls -lh bin/android/*.so
 
       - uses: actions/upload-artifact@v4
         with:
           name: bin-android-${{ matrix.arch }}-${{ matrix.mode }}
-          path: bin/android/libengine.android.${{ matrix.mode }}.${{ matrix.arch }}.so
+          path: bin/android/*.so
 
   build-linux:
     name: Linux (x86_64 / ${{ matrix.mode }})
@@ -204,7 +211,7 @@ jobs:
       - name: Install Ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
 
-      - name: Build Shared Library & Run Automated Tests
+      - name: Build Linux Shared Libraries & Run Tests
         run: |
           set -euo pipefail
           BUILD_TYPE="Release"
@@ -215,20 +222,21 @@ jobs:
             -DENGINE_PLATFORM=linux \
             -DENGINE_MODE=${{ matrix.mode }} \
             -DENGINE_ARCH=x86_64 \
+            -DENGINE_BUILD_GODOT=ON \
             -DENGINE_BUILD_TESTS=ON
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
 
-          SO_FILE="bin/linux/libengine.linux.${{ matrix.mode }}.x86_64.so"
           if [ "${{ matrix.mode }}" = "release" ]; then
-            strip --strip-unneeded "${SO_FILE}"
+            strip --strip-unneeded "bin/linux/libengine.linux.release.x86_64.so"
+            strip --strip-unneeded "bin/linux/libengine_godot.linux.release.x86_64.so"
           fi
-          ls -lh "${SO_FILE}"
+          ls -lh bin/linux/*.so
 
       - uses: actions/upload-artifact@v4
         with:
           name: bin-linux-${{ matrix.mode }}
-          path: bin/linux/libengine.linux.${{ matrix.mode }}.x86_64.so
+          path: bin/linux/*.so
 
   build-windows:
     name: Windows (x86_64 / ${{ matrix.mode }})
@@ -246,7 +254,7 @@ jobs:
           path: vendor/
       - uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Build DLL & Run Automated Tests
+      - name: Build Windows DLLs & Run Tests
         shell: bash
         run: |
           set -euo pipefail
@@ -258,18 +266,19 @@ jobs:
             -DENGINE_PLATFORM=windows \
             -DENGINE_MODE=${{ matrix.mode }} \
             -DENGINE_ARCH=x86_64 \
+            -DENGINE_BUILD_GODOT=ON \
             -DENGINE_BUILD_TESTS=ON
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
-          ls -lh "bin/windows/libengine.windows.${{ matrix.mode }}.x86_64.dll"
+          ls -lh bin/windows/*.dll
 
       - uses: actions/upload-artifact@v4
         with:
           name: bin-windows-${{ matrix.mode }}
-          path: bin/windows/libengine.windows.${{ matrix.mode }}.x86_64.dll
+          path: bin/windows/*.dll
 
   package-release:
-    name: Package SDK Bundle
+    name: Package Godot 4.8 GDExtension + C SDK Bundle
     needs: [build-android, build-linux, build-windows]
     runs-on: ubuntu-latest
     steps:
@@ -283,24 +292,25 @@ jobs:
           pattern: bin-*
           path: dist_raw/
 
-      - name: Assemble SDK Archive
+      - name: Assemble Unified Bundle
         run: |
           set -euo pipefail
           mkdir -p bundle/bin/{android,linux,windows} bundle/include
-          find dist_raw -name "libengine.android.*.so" -exec cp {} bundle/bin/android/ \;
-          find dist_raw -name "libengine.linux.*.so" -exec cp {} bundle/bin/linux/ \;
-          find dist_raw -name "libengine.windows.*.dll" -exec cp {} bundle/bin/windows/ \;
+          find dist_raw -name "*.android.*.so" -exec cp {} bundle/bin/android/ \;
+          find dist_raw -name "*.linux.*.so" -exec cp {} bundle/bin/linux/ \;
+          find dist_raw -name "*.windows.*.dll" -exec cp {} bundle/bin/windows/ \;
+          cp engine.gdextension bundle/
           cp -r include/engine bundle/include/
           cp vendor_meta/SHA256SUMS.txt bundle/
-          cd bundle && zip -r ../engine-sdk.zip bin include SHA256SUMS.txt
-          ls -lh ../engine-sdk.zip
+          cd bundle && zip -r ../engine-godot48-sdk.zip engine.gdextension bin include SHA256SUMS.txt
+          ls -lh ../engine-godot48-sdk.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: engine-sdk
-          path: engine-sdk.zip
+          name: engine-godot48-sdk
+          path: engine-godot48-sdk.zip
 
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: engine-sdk.zip
+          files: engine-godot48-sdk.zip
