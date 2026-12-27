@@ -30,50 +30,47 @@ jobs:
           rm -rf vendor
           mkdir -p vendor/{tinybvh,meshoptimizer,cgltf,tinyobjloader,ufbx,ufbx_write}
 
-          # 1. TinyBVH v1.9.2 — ALL 6 required sibling headers
+          fetch() {
+            local url="$1"
+            local dst="$2"
+            echo "FETCH: ${url} -> ${dst}"
+            curl -fSL --retry 3 "${url}" -o "${dst}"
+          }
+
+          # 1. TinyBVH v1.9.2 — ALL 6 required sibling headers (branch: main)
           for f in tiny_bvh.h tiny_bvh_base.h tiny_bvh_x86_float.h tiny_bvh_x86_double.h tiny_bvh_arm_float.h tiny_bvh_arm_double.h; do
-            curl -fsSL --retry 3 \
-              "https://raw.githubusercontent.com/jbikker/tinybvh/main/${f}" \
-              -o "vendor/tinybvh/${f}"
+            fetch "https://raw.githubusercontent.com/jbikker/tinybvh/main/${f}" "vendor/tinybvh/${f}"
           done
 
           # 2. MeshOptimizer v1.3 — FULL src/ suite (*.h and *.cpp)
-          curl -fsSL --retry 3 \
-            "https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz" \
-            -o /tmp/meshoptimizer.tar.gz
+          fetch "https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz" "/tmp/meshoptimizer.tar.gz"
           tar -xzf /tmp/meshoptimizer.tar.gz \
             -C vendor/meshoptimizer \
             --strip-components=2 \
             --wildcards '*/src/*.h' '*/src/*.cpp'
           rm -f /tmp/meshoptimizer.tar.gz
 
-          # 3. cgltf v1.15 — glTF 2.0 & GLB reader + writer
+          # 3. cgltf v1.15 — glTF 2.0 & GLB reader + writer (tag: v1.15)
           for f in cgltf.h cgltf_write.h; do
-            curl -fsSL --retry 3 \
-              "https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/${f}" \
-              -o "vendor/cgltf/${f}"
+            fetch "https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/${f}" "vendor/cgltf/${f}"
           done
 
-          # 4. tinyobjloader v2.0.1 (release branch single header)
-          curl -fsSL --retry 3 \
-            "https://raw.githubusercontent.com/tinyobjloader/tinyobjloader/release/tiny_obj_loader.h" \
-            -o vendor/tinyobjloader/tiny_obj_loader.h
+          # 4. tinyobjloader v2.0.1 (branch: release)
+          fetch "https://raw.githubusercontent.com/tinyobjloader/tinyobjloader/release/tiny_obj_loader.h" "vendor/tinyobjloader/tiny_obj_loader.h"
 
-          # 5. ufbx (FBX binary/ASCII import: mesh, skin, bone, anim, blendshape)
+          # 5. ufbx — FBX binary/ASCII import (branch: master, NOT main!)
           for f in ufbx.h ufbx.c; do
-            curl -fsSL --retry 3 \
-              "https://raw.githubusercontent.com/ufbx/ufbx/main/${f}" \
-              -o "vendor/ufbx/${f}"
+            fetch "https://raw.githubusercontent.com/ufbx/ufbx/master/${f}" "vendor/ufbx/${f}"
           done
 
-          # 6. ufbx-write (FBX binary/ASCII export)
+          # 6. ufbx-write — FBX binary/ASCII export (branch: main)
           for f in ufbx_write.h ufbx_write.c; do
-            curl -fsSL --retry 3 \
-              "https://raw.githubusercontent.com/ufbx/ufbx-write/main/${f}" \
-              -o "vendor/ufbx_write/${f}"
+            fetch "https://raw.githubusercontent.com/ufbx/ufbx-write/main/${f}" "vendor/ufbx_write/${f}"
           done
 
-          # Sanity checks
+          # Sanity checks & sizes
+          echo "=== Downloaded Vendor Files ==="
+          find vendor -type f | sort | xargs ls -lh
           test -s vendor/tinybvh/tiny_bvh.h
           test -s vendor/meshoptimizer/meshoptimizer.h
           test -n "$(find vendor/meshoptimizer -maxdepth 1 -name '*.cpp')"
