@@ -1,12 +1,11 @@
-#include "core/aoi_bmesh.h"
+#include "core/bmesh.h"
 
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
 #include <unordered_set>
-#include <glm/geometric.hpp>
 
-namespace aoi {
+namespace studio {
 
 namespace {
 
@@ -22,7 +21,7 @@ inline uint64_t make_directed_key(int32_t a, int32_t b) {
 
 } // namespace
 
-void AoiBMesh::clear() {
+void BMesh::clear() {
 	positions.clear();
 	uvs.clear();
 	verts.clear();
@@ -31,21 +30,21 @@ void AoiBMesh::clear() {
 	edge_count = 0;
 }
 
-void AoiBMesh::build_from_polygons(
-	const std::vector<glm::vec3>& in_pos,
-	const std::vector<glm::vec2>& in_uv,
+void BMesh::build_from_polygons(
+	const std::vector<Vec3>& in_pos,
+	const std::vector<Vec2>& in_uv,
 	const std::vector<std::vector<int32_t>>& poly_faces
 ) {
 	positions = in_pos;
 	if (in_uv.size() == in_pos.size()) {
 		uvs = in_uv;
 	} else {
-		uvs.assign(in_pos.size(), glm::vec2(0.0f, 0.0f));
+		uvs.assign(in_pos.size(), Vec2(0.0f, 0.0f));
 	}
 	rebuild_topology_from_faces(poly_faces);
 }
 
-void AoiBMesh::rebuild_topology_from_faces(const std::vector<std::vector<int32_t>>& poly_faces) {
+void BMesh::rebuild_topology_from_faces(const std::vector<std::vector<int32_t>>& poly_faces) {
 	verts.assign(positions.size(), BMVert{});
 	half_edges.clear();
 	faces.clear();
@@ -112,7 +111,7 @@ void AoiBMesh::rebuild_topology_from_faces(const std::vector<std::vector<int32_t
 	}
 }
 
-std::vector<int32_t> AoiBMesh::get_face_verts(int32_t face_idx) const {
+std::vector<int32_t> BMesh::get_face_verts(int32_t face_idx) const {
 	std::vector<int32_t> out;
 	if (face_idx < 0 || face_idx >= static_cast<int32_t>(faces.size())) return out;
 	const BMFace& f = faces[face_idx];
@@ -126,15 +125,14 @@ std::vector<int32_t> AoiBMesh::get_face_verts(int32_t face_idx) const {
 	return out;
 }
 
-glm::vec3 AoiBMesh::compute_face_weighted_cw(int32_t face_idx) const {
+Vec3 BMesh::compute_face_weighted_cw(int32_t face_idx) const {
 	const std::vector<int32_t> fv = get_face_verts(face_idx);
-	if (fv.size() < 3) return glm::vec3(0.0f, 1.0f, 0.0f);
-	// Newell method with Godot Clockwise outward convention
-	glm::vec3 n(0.0f);
+	if (fv.size() < 3) return Vec3(0.0f, 1.0f, 0.0f);
+	Vec3 n(0.0f);
 	const size_t cnt = fv.size();
 	for (size_t i = 0; i < cnt; ++i) {
-		const glm::vec3& a = positions[fv[i]];
-		const glm::vec3& b = positions[fv[(i + 1) % cnt]];
+		const Vec3& a = positions[fv[i]];
+		const Vec3& b = positions[fv[(i + 1) % cnt]];
 		n.x += (a.y - b.y) * (a.z + b.z);
 		n.y += (a.z - b.z) * (a.x + b.x);
 		n.z += (a.x - b.x) * (a.y + b.y);
@@ -142,30 +140,26 @@ glm::vec3 AoiBMesh::compute_face_weighted_cw(int32_t face_idx) const {
 	return -n * 0.5f;
 }
 
-glm::vec3 AoiBMesh::compute_face_normal_cw(int32_t face_idx) const {
-	const glm::vec3 wn = compute_face_weighted_cw(face_idx);
-	const float len_sq = glm::dot(wn, wn);
-	return len_sq > 1e-10f ? wn / std::sqrt(len_sq) : glm::vec3(0.0f, 1.0f, 0.0f);
+Vec3 BMesh::compute_face_normal_cw(int32_t face_idx) const {
+	return normalize_safe(compute_face_weighted_cw(face_idx));
 }
 
-RenderBuffers AoiBMesh::build_render_buffers(bool smooth, float crease_angle_deg) const {
+RenderBuffers BMesh::build_render_buffers(bool smooth, float crease_angle_deg) const {
 	RenderBuffers buf;
 	const int32_t f_count = static_cast<int32_t>(faces.size());
 	if (f_count == 0 || positions.empty()) return buf;
 
-	const float crease_cos = std::cos(crease_angle_deg * (3.14159265f / 180.0f));
-	std::vector<glm::vec3> face_nrms(f_count);
-	std::vector<glm::vec3> face_weights(f_count);
+	const float crease_cos = std::cos(crease_angle_deg * (PI_F / 180.0f));
+	std::vector<Vec3> face_nrms(f_count);
+	std::vector<Vec3> face_weights(f_count);
 	std::vector<std::vector<int32_t>> vert_faces(positions.size());
 
 	for (int32_t fi = 0; fi < f_count; ++fi) {
-		const glm::vec3 w = compute_face_weighted_cw(fi);
-		const float lsq = glm::dot(w, w);
+		const Vec3 w = compute_face_weighted_cw(fi);
 		face_weights[fi] = w;
-		face_nrms[fi] = lsq > 1e-10f ? w / std::sqrt(lsq) : glm::vec3(0.0f, 1.0f, 0.0f);
+		face_nrms[fi] = normalize_safe(w);
 		if (smooth) {
-			const std::vector<int32_t> fv = get_face_verts(fi);
-			for (int32_t vi : fv) {
+			for (int32_t vi : get_face_verts(fi)) {
 				vert_faces[vi].push_back(fi);
 			}
 		}
@@ -184,21 +178,18 @@ RenderBuffers AoiBMesh::build_render_buffers(bool smooth, float crease_angle_deg
 			if (has_uv) {
 				buf.uvs.push_back(uvs[vid]);
 			} else {
-				const float u = (i == 1 || i == 2) ? 1.0f : 0.0f;
-				const float v = (i >= 2) ? 1.0f : 0.0f;
-				buf.uvs.push_back(glm::vec2(u, v));
+				buf.uvs.push_back(Vec2((i == 1 || i == 2) ? 1.0f : 0.0f, (i >= 2) ? 1.0f : 0.0f));
 			}
 
 			if (smooth) {
-				glm::vec3 accum(0.0f);
-				const glm::vec3& ref_n = face_nrms[fi];
+				Vec3 accum(0.0f);
+				const Vec3& ref_n = face_nrms[fi];
 				for (int32_t adj_f : vert_faces[vid]) {
-					if (glm::dot(ref_n, face_nrms[adj_f]) >= crease_cos) {
+					if (dot(ref_n, face_nrms[adj_f]) >= crease_cos) {
 						accum += face_weights[adj_f];
 					}
 				}
-				const float alen = glm::dot(accum, accum);
-				buf.normals.push_back(alen > 1e-10f ? accum / std::sqrt(alen) : ref_n);
+				buf.normals.push_back(normalize_safe(accum, ref_n));
 			} else {
 				buf.normals.push_back(face_nrms[fi]);
 			}
@@ -213,8 +204,8 @@ RenderBuffers AoiBMesh::build_render_buffers(bool smooth, float crease_angle_deg
 	return buf;
 }
 
-std::vector<glm::vec3> AoiBMesh::build_wire_segments() const {
-	std::vector<glm::vec3> lines;
+std::vector<Vec3> BMesh::build_wire_segments() const {
+	std::vector<Vec3> lines;
 	std::unordered_set<uint64_t> seen;
 	seen.reserve(half_edges.size());
 	lines.reserve(half_edges.size() * 2);
@@ -232,24 +223,22 @@ std::vector<glm::vec3> AoiBMesh::build_wire_segments() const {
 	return lines;
 }
 
-std::vector<glm::vec3> AoiBMesh::build_welded_outline_normals() const {
-	std::vector<glm::vec3> accum(positions.size(), glm::vec3(0.0f));
+std::vector<Vec3> BMesh::build_welded_outline_normals() const {
+	std::vector<Vec3> accum(positions.size(), Vec3(0.0f));
 	const int32_t f_count = static_cast<int32_t>(faces.size());
 	for (int32_t fi = 0; fi < f_count; ++fi) {
-		const glm::vec3 w = compute_face_weighted_cw(fi);
-		const std::vector<int32_t> fv = get_face_verts(fi);
-		for (int32_t vi : fv) {
+		const Vec3 w = compute_face_weighted_cw(fi);
+		for (int32_t vi : get_face_verts(fi)) {
 			accum[vi] += w;
 		}
 	}
-	for (glm::vec3& n : accum) {
-		const float lsq = glm::dot(n, n);
-		n = lsq > 1e-10f ? n / std::sqrt(lsq) : glm::vec3(0.0f, 1.0f, 0.0f);
+	for (Vec3& n : accum) {
+		n = normalize_safe(n);
 	}
 	return accum;
 }
 
-void AoiBMesh::extract_bvh_triangles(std::vector<float>& out_vec4_tris, std::vector<int32_t>& out_face_map) const {
+void BMesh::extract_bvh_triangles(std::vector<float>& out_vec4_tris, std::vector<int32_t>& out_face_map) const {
 	out_vec4_tris.clear();
 	out_face_map.clear();
 	const int32_t f_count = static_cast<int32_t>(faces.size());
@@ -257,9 +246,9 @@ void AoiBMesh::extract_bvh_triangles(std::vector<float>& out_vec4_tris, std::vec
 		const std::vector<int32_t> fv = get_face_verts(fi);
 		const int32_t n = static_cast<int32_t>(fv.size());
 		for (int32_t i = 1; i + 1 < n; ++i) {
-			const glm::vec3& a = positions[fv[0]];
-			const glm::vec3& b = positions[fv[i]];
-			const glm::vec3& c = positions[fv[i + 1]];
+			const Vec3& a = positions[fv[0]];
+			const Vec3& b = positions[fv[i]];
+			const Vec3& c = positions[fv[i + 1]];
 			out_vec4_tris.push_back(a.x); out_vec4_tris.push_back(a.y); out_vec4_tris.push_back(a.z); out_vec4_tris.push_back(0.0f);
 			out_vec4_tris.push_back(b.x); out_vec4_tris.push_back(b.y); out_vec4_tris.push_back(b.z); out_vec4_tris.push_back(0.0f);
 			out_vec4_tris.push_back(c.x); out_vec4_tris.push_back(c.y); out_vec4_tris.push_back(c.z); out_vec4_tris.push_back(0.0f);
@@ -268,7 +257,7 @@ void AoiBMesh::extract_bvh_triangles(std::vector<float>& out_vec4_tris, std::vec
 	}
 }
 
-int32_t AoiBMesh::triangle_count() const {
+int32_t BMesh::triangle_count() const {
 	int32_t tris = 0;
 	for (const BMFace& f : faces) {
 		if (f.vert_count >= 3) tris += (f.vert_count - 2);
@@ -276,12 +265,12 @@ int32_t AoiBMesh::triangle_count() const {
 	return tris;
 }
 
-size_t AoiBMesh::memory_bytes() const {
-	return positions.capacity() * sizeof(glm::vec3)
-		+ uvs.capacity() * sizeof(glm::vec2)
+size_t BMesh::memory_bytes() const {
+	return positions.capacity() * sizeof(Vec3)
+		+ uvs.capacity() * sizeof(Vec2)
 		+ verts.capacity() * sizeof(BMVert)
 		+ half_edges.capacity() * sizeof(BMHalfEdge)
 		+ faces.capacity() * sizeof(BMFace);
 }
 
-} // namespace aoi
+} // namespace studio
