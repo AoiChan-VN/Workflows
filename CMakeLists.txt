@@ -60,7 +60,12 @@ target_compile_definitions(engine_core PRIVATE
 
 if(MSVC)
     target_compile_definitions(engine_core PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
-    target_compile_options(engine_core PRIVATE /W3 /permissive- $<$<CONFIG:Release>:/O2>)
+    target_compile_options(engine_core PRIVATE
+        /W3
+        /utf-8
+        $<$<COMPILE_LANGUAGE:CXX>:/permissive->
+        $<$<CONFIG:Release>:/O2>
+    )
 else()
     target_compile_options(engine_core PRIVATE
         -fvisibility=hidden
@@ -97,7 +102,10 @@ if(ENGINE_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
     add_executable(engine_test tests/main.cpp $<TARGET_OBJECTS:engine_core>)
     target_include_directories(engine_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    if(NOT MSVC)
+    target_compile_definitions(engine_test PRIVATE ENGINE_EXPORTS)
+    if(MSVC)
+        target_compile_definitions(engine_test PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    else()
         target_link_libraries(engine_test PRIVATE m)
     endif()
     add_test(NAME engine_test COMMAND engine_test)
