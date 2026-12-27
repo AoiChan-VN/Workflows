@@ -24,51 +24,70 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download Vendor C/C++ Sources (.h / .c / .cpp)
+      - name: Cache Vendor Sources
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: vendor-v1-${{ hashFiles('.github/workflows/build.yml') }}
+
+      - name: Download Vendor Sources (Tarball + Git Clone Fallback)
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          rm -rf vendor
-          mkdir -p vendor/{tinybvh,meshoptimizer,cgltf,tinyobjloader,ufbx,ufbx_write}
+          rm -rf vendor /tmp/vendor_stage
+          mkdir -p vendor/{tinybvh,meshoptimizer,cgltf,tinyobjloader,ufbx,ufbx_write} /tmp/vendor_stage
 
-          fetch() {
-            local url="$1"
-            local dst="$2"
-            echo "FETCH: ${url} -> ${dst}"
-            curl -fSL --retry 3 "${url}" -o "${dst}"
+          # Fetches repo via codeload tarball (zero raw.githubusercontent.com 503s),
+          # automatically falls back to shallow git clone on any failure.
+          fetch_repo() {
+            local name="$1"
+            local repo="$2"
+            local ref_type="$3" # heads or tags
+            local ref="$4"
+            local stage="/tmp/vendor_stage/${name}"
+            local tgz="/tmp/vendor_stage/${name}.tar.gz"
+            local url="https://github.com/${repo}/archive/refs/${ref_type}/${ref}.tar.gz"
+
+            rm -rf "${stage}" "${tgz}"
+            mkdir -p "${stage}"
+            echo "=== FETCH ${name} (${repo} @ ${ref}) ==="
+            if curl -fSL --retry 5 --retry-delay 2 --retry-connrefused "${url}" -o "${tgz}"; then
+              tar -xzf "${tgz}" -C "${stage}"
+              rm -f "${tgz}"
+            else
+              echo "Tarball failed for ${name}, falling back to git clone..."
+              git clone --depth 1 --branch "${ref}" --single-branch "https://github.com/${repo}.git" "${stage}/repo"
+            fi
           }
 
-          # 1. TinyBVH v1.9.2 — ALL 6 required sibling headers (branch: main)
-          for f in tiny_bvh.h tiny_bvh_base.h tiny_bvh_x86_float.h tiny_bvh_x86_double.h tiny_bvh_arm_float.h tiny_bvh_arm_double.h; do
-            fetch "https://raw.githubusercontent.com/jbikker/tinybvh/main/${f}" "vendor/tinybvh/${f}"
-          done
+          # 1. TinyBVH v1.9.2 (ALL 6 sibling headers)
+          fetch_repo "tinybvh" "jbikker/tinybvh" "heads" "main"
+          cp /tmp/vendor_stage/tinybvh/*/{tiny_bvh.h,tiny_bvh_base.h,tiny_bvh_x86_float.h,tiny_bvh_x86_double.h,tiny_bvh_arm_float.h,tiny_bvh_arm_double.h} vendor/tinybvh/
 
-          # 2. MeshOptimizer v1.3 — FULL src/ suite (*.h and *.cpp)
-          fetch "https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz" "/tmp/meshoptimizer.tar.gz"
-          tar -xzf /tmp/meshoptimizer.tar.gz \
-            -C vendor/meshoptimizer \
-            --strip-components=2 \
-            --wildcards '*/src/*.h' '*/src/*.cpp'
-          rm -f /tmp/meshoptimizer.tar.gz
+          # 2. MeshOptimizer v1.3 (FULL src/ suite)
+          fetch_repo "meshoptimizer" "zeux/meshoptimizer" "tags" "v1.3"
+          cp /tmp/vendor_stage/meshoptimizer/*/src/*.h /tmp/vendor_stage/meshoptimizer/*/src/*.cpp vendor/meshoptimizer/
 
-          # 3. cgltf v1.15 — glTF 2.0 & GLB reader + writer (tag: v1.15)
-          for f in cgltf.h cgltf_write.h; do
-            fetch "https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/${f}" "vendor/cgltf/${f}"
-          done
+          # 3. cgltf v1.15 (reader + writer)
+          fetch_repo "cgltf" "jkuhlmann/cgltf" "tags" "v1.15"
+          cp /tmp/vendor_stage/cgltf/*/{cgltf.h,cgltf_write.h} vendor/cgltf/
 
-          # 4. tinyobjloader v2.0.1 (branch: release)
-          fetch "https://raw.githubusercontent.com/tinyobjloader/tinyobjloader/release/tiny_obj_loader.h" "vendor/tinyobjloader/tiny_obj_loader.h"
+          # 4. tinyobjloader v2.0.1 (release branch)
+          fetch_repo "tinyobjloader" "tinyobjloader/tinyobjloader" "heads" "release"
+          cp /tmp/vendor_stage/tinyobjloader/*/tiny_obj_loader.h vendor/tinyobjloader/
 
-          # 5. ufbx — FBX binary/ASCII import (branch: master, NOT main!)
-          for f in ufbx.h ufbx.c; do
-            fetch "https://raw.githubusercontent.com/ufbx/ufbx/master/${f}" "vendor/ufbx/${f}"
-          done
+          # 5. ufbx (branch: master)
+          fetch_repo "ufbx" "ufbx/ufbx" "heads" "master"
+          cp /tmp/vendor_stage/ufbx/*/{ufbx.h,ufbx.c} vendor/ufbx/
 
-          # 6. ufbx-write — FBX binary/ASCII export (branch: main)
-          for f in ufbx_write.h ufbx_write.c; do
-            fetch "https://raw.githubusercontent.com/ufbx/ufbx-write/main/${f}" "vendor/ufbx_write/${f}"
-          done
+          # 6. ufbx-write (branch: main)
+          fetch_repo "ufbx_write" "ufbx/ufbx-write" "heads" "main"
+          cp /tmp/vendor_stage/ufbx_write/*/{ufbx_write.h,ufbx_write.c} vendor/ufbx_write/
 
-          # Sanity checks & sizes
+          rm -rf /tmp/vendor_stage
+
+          # Sanity checks
           echo "=== Downloaded Vendor Files ==="
           find vendor -type f | sort | xargs ls -lh
           test -s vendor/tinybvh/tiny_bvh.h
@@ -85,7 +104,7 @@ jobs:
       - name: Generate SHA-256 Manifest & Security Scan
         run: |
           set -euo pipefail
-          find vendor -type f | sort | xargs sha256sum | tee vendor/SHA256SUMS.txt
+          find vendor -type f ! -name 'SHA256SUMS.txt' | sort | xargs sha256sum | tee vendor/SHA256SUMS.txt
 
           if grep -REn '[^a-zA-Z0-9_](popen|WinExec|ShellExecute|curl_easy_init)\s*\(' vendor include src | grep -v ':[0-9]*:[[:space:]]*\(\/\/\|\*\)'; then
             echo "::error::Forbidden syscall pattern detected!"
