@@ -30,7 +30,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vendor
-          key: vendor-v3-${{ hashFiles('.github/workflows/build.yml') }}
+          key: vendor-v4-${{ hashFiles('.github/workflows/build.yml') }}
 
       - name: Download Vendor Sources (Tarball + Git Clone Fallback)
         if: steps.vendor-cache.outputs.cache-hit != 'true'
@@ -74,9 +74,22 @@ jobs:
             cp "${found}" "${dst_dir}/${fname}"
           }
 
-          # 0. Godot 4.8 C ABI single header ONLY (zero godot-cpp compilation!)
+          # 0. Godot 4.8 C ABI single header generated from gdextension_interface.json (zero godot-cpp compilation!)
           fetch_repo "godot_cpp" "godotengine/godot-cpp" "heads" "master"
-          copy_file "/tmp/vendor_stage/godot_cpp" "gdextension_interface.h" "vendor/godot"
+          python3 - <<'PY'
+          import pathlib, sys
+          root = next(pathlib.Path("/tmp/vendor_stage/godot_cpp").glob("*/make_interface_header.py")).parent
+          sys.path.insert(0, str(root))
+          from make_interface_header import generate_gdextension_interface_header
+          generate_gdextension_interface_header(
+              "vendor/godot/gdextension_interface.h",
+              str(root / "gdextension" / "gdextension_interface.json"),
+          )
+          PY
+          test -s vendor/godot/gdextension_interface.h
+          grep -q "GDExtensionClassCreationInfo6" vendor/godot/gdextension_interface.h
+          grep -q "GDExtensionInterfaceClassdbRegisterExtensionClass6" vendor/godot/gdextension_interface.h
+          grep -q "GDExtensionInterfaceClassdbConstructObject3" vendor/godot/gdextension_interface.h
 
           # 1. TinyBVH v1.9.2 (ALL 6 sibling headers)
           fetch_repo "tinybvh" "jbikker/tinybvh" "heads" "main"
