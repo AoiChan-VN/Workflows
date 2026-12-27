@@ -7,13 +7,11 @@ namespace studio {
 class Kernel {
 public:
 	static constexpr const char* CLASS_NAME = "Kernel";
-	static void register_class_and_methods();
+	static constexpr const char* PARENT_NAME = "RefCounted";
 
-private:
-	MeshStore _store;
+	static void register_to_engine();
 
-	static GDExtensionObjectPtr create_instance(void* userdata, GDExtensionBool notify_postinitialize);
-	static void free_instance(void* userdata, GDExtensionClassInstancePtr instance);
+	MeshStore store;
 };
 
 } // namespace studio
