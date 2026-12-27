@@ -25,6 +25,7 @@ endif()
 set(ENGINE_SOURCES
     src/math.cpp
     src/mesh.cpp
+    src/modeling.cpp
     src/accel.cpp
     src/anim.cpp
     src/rig.cpp
@@ -100,7 +101,7 @@ set_target_properties(engine PROPERTIES
     OUTPUT_NAME "libengine.${ENGINE_PLATFORM}.${ENGINE_MODE}.${ENGINE_ARCH}"
 )
 
-# 2. Godot 4.8-stable GDExtension shared library (self-contained, single header only!)
+# 2. Godot 4.8-stable GDExtension shared library (self-contained)
 if(ENGINE_BUILD_GODOT)
     add_library(engine_godot SHARED src/godot_bridge.cpp $<TARGET_OBJECTS:engine_core>)
     target_include_directories(engine_godot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
