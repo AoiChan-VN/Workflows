@@ -1,10 +1,9 @@
 #pragma once
 
 #include <cstdint>
-#include <glm/vec3.hpp>
-#include "core/aoi_bmesh.h"
+#include "core/bmesh.h"
 
-namespace aoi {
+namespace studio {
 
 enum class SculptBrush : int32_t {
 	DRAW = 0,
@@ -15,17 +14,17 @@ enum class SculptBrush : int32_t {
 	PINCH = 5,
 };
 
-class AoiSculpt {
+class Sculpt {
 public:
 	static bool apply_brush(
-		AoiBMesh& mesh,
+		BMesh& mesh,
 		int32_t brush_mode,
-		const glm::vec3& local_hit,
-		const glm::vec3& local_normal,
-		const glm::vec3& local_delta,
+		const Vec3& local_hit,
+		const Vec3& local_normal,
+		const Vec3& local_delta,
 		float radius,
 		float strength
 	);
 };
 
-} // namespace aoi
+} // namespace studio
