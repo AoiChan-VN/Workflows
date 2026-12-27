@@ -2,51 +2,64 @@
 import os
 import sys
 
-godot_cpp_dir = ARGUMENTS.get("godot_cpp_path", "godot-cpp")
-godot_cpp_sconstruct = os.path.join(godot_cpp_dir, "SConstruct")
+env = SConscript("godot-cpp/SConstruct")
 
-if not os.path.isfile(godot_cpp_sconstruct):
-    sys.stderr.write(
-        f"ERROR: Missing '{godot_cpp_sconstruct}'.\n"
-        "Run: git clone --depth 1 --branch 10.0.1-stable "
-        "https://github.com/godotengine/godot-cpp.git native/godot-cpp\n"
-    )
-    Exit(1)
+env.Append(CPPPATH=[
+    "src",
+    "vendor/tinybvh",
+    "vendor/meshoptimizer",
+    "vendor/cgltf",
+    "vendor/tinyobjloader",
+    "vendor/glm",
+])
 
-env = SConscript(godot_cpp_sconstruct)
+is_msvc = env.get("is_msvc", False)
+target_name = str(env.get("target", "template_debug"))
+plat_name = str(env.get("platform", ""))
+arch_name = str(env.get("arch", ""))
 
-env.Append(CPPPATH=["src"])
-if env.get("is_msvc", False):
-    env.Append(CXXFLAGS=["/std:c++20", "/W4", "/EHsc"])
+if is_msvc:
+    env.Append(CXXFLAGS=["/std:c++20", "/W3"])
+    if "release" in target_name:
+        env.Append(CXXFLAGS=["/O2", "/DNDEBUG"])
 else:
-    env.Append(CXXFLAGS=["-std=c++20", "-Wall", "-Wextra", "-Werror=return-type", "-fvisibility=hidden"])
+    env.Append(CXXFLAGS=[
+        "-std=c++20",
+        "-fvisibility=hidden",
+        "-fstack-protector-strong",
+        "-Wall",
+        "-Wextra",
+        "-Werror=return-type",
+        "-Wno-unused-parameter",
+    ])
+    if "release" in target_name:
+        env.Append(CXXFLAGS=["-O3", "-DNDEBUG", "-D_FORTIFY_SOURCE=2"])
+    if plat_name == "android" and arch_name == "arm64":
+        env.Append(CPPDEFINES=["TINYBVH_USE_NEON"])
 
-platform = env["platform"]
-target = env["target"]
-arch = env["arch"]
+sources = (
+    Glob("src/abi/*.cpp")
+    + Glob("src/core/*.cpp")
+    + Glob("src/accel/*.cpp")
+    + Glob("src/io/*.cpp")
+    + [
+        "vendor/meshoptimizer/allocator.cpp",
+        "vendor/meshoptimizer/indexgenerator.cpp",
+        "vendor/meshoptimizer/vcacheoptimizer.cpp",
+        "vendor/meshoptimizer/vfetchoptimizer.cpp",
+        "vendor/meshoptimizer/simplifier.cpp",
+        "vendor/meshoptimizer/spatialorder.cpp",
+    ]
+)
 
-if platform == "windows":
-    env.Append(CPPDEFINES=["NOMINMAX", "WIN32_LEAN_AND_MEAN"])
-elif platform == "android":
-    # Đảm bảo 16 KB ELF page-alignment bắt buộc cho Android 15+ / Google Play.
-    env.Append(LINKFLAGS=["-Wl,-z,max-page-size=16384"])
+if plat_name == "macos":
+    out_path = "../bin/macos/libaoi.macos.{}.framework/libaoi.macos.{}".format(
+        target_name, target_name
+    )
+else:
+    out_path = "../bin/{}/libaoi.{}.{}.{}{}".format(
+        plat_name, plat_name, target_name, arch_name, env["SHLIBSUFFIX"]
+    )
 
-sources = []
-for root, _, files in os.walk("src"):
-    for filename in sorted(files):
-        if filename.endswith(".cpp"):
-            sources.append(os.path.join(root, filename))
-
-output_map = {
-    "android": f"../app/bin/android/{arch}/libaoistudio.{platform}.{target}.{arch}.so",
-    "linux": f"../app/bin/linux/libaoistudio.{platform}.{target}.{arch}.so",
-    "windows": f"../app/bin/windows/libaoistudio.{platform}.{target}.{arch}.dll",
-    "macos": f"../app/bin/macos/libaoistudio.{platform}.{target}.framework/libaoistudio.{platform}.{target}",
-}
-
-if platform not in output_map:
-    sys.stderr.write(f"Unsupported platform: {platform}\n")
-    Exit(1)
-
-library = env.SharedLibrary(target=output_map[platform], source=sources)
+library = env.SharedLibrary(target=out_path, source=sources)
 Default(library)
