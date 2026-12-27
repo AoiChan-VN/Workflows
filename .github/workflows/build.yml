@@ -1,0 +1,277 @@
+name: Build 3D Engine (.so / .dll)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "CMakeLists.txt"
+      - "include/**"
+      - "src/**"
+      - "tests/**"
+      - ".github/workflows/build.yml"
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-vendor:
+    name: Fetch & Audit Standalone Vendor Sources
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download Vendor C/C++ Sources (.h / .c / .cpp)
+        run: |
+          set -euo pipefail
+          rm -rf vendor
+          mkdir -p vendor/{tinybvh,meshoptimizer,cgltf,tinyobjloader,ufbx,ufbx_write}
+
+          # 1. TinyBVH v1.9.2 — ALL 6 required sibling headers
+          for f in tiny_bvh.h tiny_bvh_base.h tiny_bvh_x86_float.h tiny_bvh_x86_double.h tiny_bvh_arm_float.h tiny_bvh_arm_double.h; do
+            curl -fsSL --retry 3 \
+              "https://raw.githubusercontent.com/jbikker/tinybvh/main/${f}" \
+              -o "vendor/tinybvh/${f}"
+          done
+
+          # 2. MeshOptimizer v1.3 — FULL src/ suite (*.h and *.cpp)
+          curl -fsSL --retry 3 \
+            "https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz" \
+            -o /tmp/meshoptimizer.tar.gz
+          tar -xzf /tmp/meshoptimizer.tar.gz \
+            -C vendor/meshoptimizer \
+            --strip-components=2 \
+            --wildcards '*/src/*.h' '*/src/*.cpp'
+          rm -f /tmp/meshoptimizer.tar.gz
+
+          # 3. cgltf v1.15 — glTF 2.0 & GLB reader + writer
+          for f in cgltf.h cgltf_write.h; do
+            curl -fsSL --retry 3 \
+              "https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/${f}" \
+              -o "vendor/cgltf/${f}"
+          done
+
+          # 4. tinyobjloader v2.0.1 (release branch single header)
+          curl -fsSL --retry 3 \
+            "https://raw.githubusercontent.com/tinyobjloader/tinyobjloader/release/tiny_obj_loader.h" \
+            -o vendor/tinyobjloader/tiny_obj_loader.h
+
+          # 5. ufbx (FBX binary/ASCII import: mesh, skin, bone, anim, blendshape)
+          for f in ufbx.h ufbx.c; do
+            curl -fsSL --retry 3 \
+              "https://raw.githubusercontent.com/ufbx/ufbx/main/${f}" \
+              -o "vendor/ufbx/${f}"
+          done
+
+          # 6. ufbx-write (FBX binary/ASCII export)
+          for f in ufbx_write.h ufbx_write.c; do
+            curl -fsSL --retry 3 \
+              "https://raw.githubusercontent.com/ufbx/ufbx-write/main/${f}" \
+              -o "vendor/ufbx_write/${f}"
+          done
+
+          # Sanity checks
+          test -s vendor/tinybvh/tiny_bvh.h
+          test -s vendor/meshoptimizer/meshoptimizer.h
+          test -n "$(find vendor/meshoptimizer -maxdepth 1 -name '*.cpp')"
+          test -s vendor/cgltf/cgltf.h
+          test -s vendor/cgltf/cgltf_write.h
+          test -s vendor/tinyobjloader/tiny_obj_loader.h
+          test -s vendor/ufbx/ufbx.h
+          test -s vendor/ufbx/ufbx.c
+          test -s vendor/ufbx_write/ufbx_write.h
+          test -s vendor/ufbx_write/ufbx_write.c
+
+      - name: Generate SHA-256 Manifest & Security Scan
+        run: |
+          set -euo pipefail
+          find vendor -type f | sort | xargs sha256sum | tee vendor/SHA256SUMS.txt
+
+          if grep -REn '[^a-zA-Z0-9_](popen|WinExec|ShellExecute|curl_easy_init)\s*\(' vendor include src | grep -v ':[0-9]*:[[:space:]]*\(\/\/\|\*\)'; then
+            echo "::error::Forbidden syscall pattern detected!"
+            exit 1
+          fi
+          echo "Vendor audit passed."
+
+      - name: Upload Audited Vendor Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: audited-vendor
+          path: vendor/
+          retention-days: 3
+
+  build-android:
+    name: Android (${{ matrix.arch }} / ${{ matrix.mode }})
+    needs: fetch-vendor
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+        mode: [debug, release]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: audited-vendor
+          path: vendor/
+
+      - name: Setup Android NDK r27c
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+
+      - name: Build Shared Library
+        env:
+          NDK_PATH: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          ABI="arm64-v8a"
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then ABI="x86_64"; fi
+          BUILD_TYPE="Release"
+          if [ "${{ matrix.mode }}" = "debug" ]; then BUILD_TYPE="Debug"; fi
+
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${NDK_PATH}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${ABI}" \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+            -DENGINE_PLATFORM=android \
+            -DENGINE_MODE=${{ matrix.mode }} \
+            -DENGINE_ARCH=${{ matrix.arch }} \
+            -DENGINE_BUILD_TESTS=OFF
+          cmake --build build --parallel
+
+          SO_FILE="bin/android/libengine.android.${{ matrix.mode }}.${{ matrix.arch }}.so"
+          if [ "${{ matrix.mode }}" = "release" ]; then
+            "${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "${SO_FILE}"
+          fi
+          ls -lh "${SO_FILE}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-android-${{ matrix.arch }}-${{ matrix.mode }}
+          path: bin/android/libengine.android.${{ matrix.mode }}.${{ matrix.arch }}.so
+
+  build-linux:
+    name: Linux (x86_64 / ${{ matrix.mode }})
+    needs: fetch-vendor
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, release]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: audited-vendor
+          path: vendor/
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Build Shared Library & Run Automated Tests
+        run: |
+          set -euo pipefail
+          BUILD_TYPE="Release"
+          if [ "${{ matrix.mode }}" = "debug" ]; then BUILD_TYPE="Debug"; fi
+
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+            -DENGINE_PLATFORM=linux \
+            -DENGINE_MODE=${{ matrix.mode }} \
+            -DENGINE_ARCH=x86_64 \
+            -DENGINE_BUILD_TESTS=ON
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+
+          SO_FILE="bin/linux/libengine.linux.${{ matrix.mode }}.x86_64.so"
+          if [ "${{ matrix.mode }}" = "release" ]; then
+            strip --strip-unneeded "${SO_FILE}"
+          fi
+          ls -lh "${SO_FILE}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-${{ matrix.mode }}
+          path: bin/linux/libengine.linux.${{ matrix.mode }}.x86_64.so
+
+  build-windows:
+    name: Windows (x86_64 / ${{ matrix.mode }})
+    needs: fetch-vendor
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, release]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: audited-vendor
+          path: vendor/
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build DLL & Run Automated Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_TYPE="Release"
+          if [ "${{ matrix.mode }}" = "debug" ]; then BUILD_TYPE="Debug"; fi
+
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+            -DENGINE_PLATFORM=windows \
+            -DENGINE_MODE=${{ matrix.mode }} \
+            -DENGINE_ARCH=x86_64 \
+            -DENGINE_BUILD_TESTS=ON
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+          ls -lh "bin/windows/libengine.windows.${{ matrix.mode }}.x86_64.dll"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-windows-${{ matrix.mode }}
+          path: bin/windows/libengine.windows.${{ matrix.mode }}.x86_64.dll
+
+  package-release:
+    name: Package SDK Bundle
+    needs: [build-android, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: audited-vendor
+          path: vendor_meta/
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: dist_raw/
+
+      - name: Assemble SDK Archive
+        run: |
+          set -euo pipefail
+          mkdir -p bundle/bin/{android,linux,windows} bundle/include
+          find dist_raw -name "libengine.android.*.so" -exec cp {} bundle/bin/android/ \;
+          find dist_raw -name "libengine.linux.*.so" -exec cp {} bundle/bin/linux/ \;
+          find dist_raw -name "libengine.windows.*.dll" -exec cp {} bundle/bin/windows/ \;
+          cp -r include/engine bundle/include/
+          cp vendor_meta/SHA256SUMS.txt bundle/
+          cd bundle && zip -r ../engine-sdk.zip bin include SHA256SUMS.txt
+          ls -lh ../engine-sdk.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-sdk
+          path: engine-sdk.zip
+
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: engine-sdk.zip
