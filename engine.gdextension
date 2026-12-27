@@ -1,0 +1,14 @@
+[configuration]
+entry_symbol = "engine_gdext_init"
+compatibility_minimum = "4.8"
+reloadable = false
+
+[libraries]
+android.debug.arm64 = "res://bin/android/libengine_godot.android.debug.arm64.so"
+android.release.arm64 = "res://bin/android/libengine_godot.android.release.arm64.so"
+android.debug.x86_64 = "res://bin/android/libengine_godot.android.debug.x86_64.so"
+android.release.x86_64 = "res://bin/android/libengine_godot.android.release.x86_64.so"
+linux.debug.x86_64 = "res://bin/linux/libengine_godot.linux.debug.x86_64.so"
+linux.release.x86_64 = "res://bin/linux/libengine_godot.linux.release.x86_64.so"
+windows.debug.x86_64 = "res://bin/windows/libengine_godot.windows.debug.x86_64.dll"
+windows.release.x86_64 = "res://bin/windows/libengine_godot.windows.release.x86_64.dll"
