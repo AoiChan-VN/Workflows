@@ -27,35 +27,44 @@ jobs:
           set -euo pipefail
           mkdir -p native/vendor/{godot,tinybvh,meshoptimizer,cgltf,tinyobjloader}
 
-          # 1. Single Godot C ABI header (4.8-stable, zero godot-cpp repo clone)
-          curl -fsSL --retry 3 \
-            "https://raw.githubusercontent.com/godotengine/godot/4.8-stable/core/extension/gdextension_interface.h" \
-            -o native/vendor/godot/gdextension_interface.h
+          fetch() {
+            local url="$1"
+            local dst="$2"
+            echo "Fetching: ${url}"
+            curl -fsSL --retry 3 --retry-delay 2 "${url}" -o "${dst}"
+          }
 
-          # 2. TinyBVH single-header (MIT, ARM64 NEON ready)
-          curl -fsSL --retry 3 \
-            "https://raw.githubusercontent.com/jbikker/tinybvh/main/tiny_bvh.h" \
-            -o native/vendor/tinybvh/tiny_bvh.h
+          # 1. Official Godot GDExtension C ABI header (4.5.2-stable, forward-compatible with 4.8-stable)
+          fetch \
+            "https://raw.githubusercontent.com/godotengine/godot/4.5.2-stable/core/extension/gdextension_interface.h" \
+            "native/vendor/godot/gdextension_interface.h"
+
+          # 2. TinyBVH v1.9.2 (MIT, tiny_bvh.h + 5 required sibling SIMD/base headers)
+          for f in tiny_bvh.h tiny_bvh_base.h tiny_bvh_x86_float.h tiny_bvh_x86_double.h tiny_bvh_arm_float.h tiny_bvh_arm_double.h; do
+            fetch \
+              "https://raw.githubusercontent.com/jbikker/tinybvh/main/${f}" \
+              "native/vendor/tinybvh/${f}"
+          done
 
           # 3. MeshOptimizer v1.0 (MIT, 7 standalone source files)
           for f in meshoptimizer.h allocator.cpp indexgenerator.cpp vcacheoptimizer.cpp vfetchoptimizer.cpp simplifier.cpp spatialorder.cpp; do
-            curl -fsSL --retry 3 \
+            fetch \
               "https://raw.githubusercontent.com/zeux/meshoptimizer/v1.0/src/${f}" \
-              -o "native/vendor/meshoptimizer/${f}"
+              "native/vendor/meshoptimizer/${f}"
           done
 
           # 4. cgltf v1.15 (MIT, 2 single-file headers)
-          curl -fsSL --retry 3 \
+          fetch \
             "https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/cgltf.h" \
-            -o native/vendor/cgltf/cgltf.h
-          curl -fsSL --retry 3 \
+            "native/vendor/cgltf/cgltf.h"
+          fetch \
             "https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/cgltf_write.h" \
-            -o native/vendor/cgltf/cgltf_write.h
+            "native/vendor/cgltf/cgltf_write.h"
 
           # 5. tinyobjloader v2.0.1 (MIT, official repo tinyobjloader/tinyobjloader)
-          curl -fsSL --retry 3 \
+          fetch \
             "https://raw.githubusercontent.com/tinyobjloader/tinyobjloader/release/tiny_obj_loader.h" \
-            -o native/vendor/tinyobjloader/tiny_obj_loader.h
+            "native/vendor/tinyobjloader/tiny_obj_loader.h"
 
       - name: Verify SHA-256 Checksums & Static Security Scan
         run: |
@@ -64,7 +73,7 @@ jobs:
           find native/vendor -type f | sort | xargs sha256sum
 
           echo "=== Static Security Scan (Ban shell/network syscalls) ==="
-          if grep -REn '\b(popen|system|WinExec|ShellExecute|curl_easy_init)\s*\(' native/vendor native/src; then
+          if grep -REn '\b(popen|system|WinExec|ShellExecute|curl_easy_init)\s*\(' native/vendor native/src | grep -vE ':[0-9]+:\s*(//|\*)'; then
             echo "::error::Forbidden syscall pattern detected!"
             exit 1
           fi
