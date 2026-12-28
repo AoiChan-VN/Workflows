@@ -37,6 +37,7 @@ struct Mesh {
 	std::vector<Vec3> normals;
 	std::vector<Vec2> uvs;
 	std::vector<Vec4> colors;
+	std::vector<float> masks; // per-vertex sculpt lock mask [0..1]
 	std::vector<SkinInfluence> influences;
 
 	// Polygon storage (supports tris, quads, and arbitrary NGons)
