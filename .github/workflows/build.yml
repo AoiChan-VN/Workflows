@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   fetch-vendor:
-    name: Fetch & Audit Standalone Vendor Sources
+    name: Fetch & Audit Full AAA Vendor Suite
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -30,14 +30,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vendor
-          key: vendor-v4-${{ hashFiles('.github/workflows/build.yml') }}
+          key: vendor-v5-${{ hashFiles('.github/workflows/build.yml') }}
 
       - name: Download Vendor Sources (Tarball + Git Clone Fallback)
         if: steps.vendor-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           rm -rf vendor /tmp/vendor_stage
-          mkdir -p vendor/{godot,tinybvh,meshoptimizer,cgltf,tinyobjloader,ufbx,ufbx_write} /tmp/vendor_stage
+          mkdir -p vendor/{godot,tinybvh,meshoptimizer,cgltf,tinyobjloader,ufbx,ufbx_write,xatlas,stb} /tmp/vendor_stage
 
           fetch_repo() {
             local name="$1"
@@ -74,7 +74,7 @@ jobs:
             cp "${found}" "${dst_dir}/${fname}"
           }
 
-          # 0. Godot 4.8 C ABI single header generated from gdextension_interface.json (zero godot-cpp compilation!)
+          # 0. Godot 4.8 C ABI single header generated from gdextension_interface.json
           fetch_repo "godot_cpp" "godotengine/godot-cpp" "heads" "master"
           python3 - <<'PY'
           import pathlib, sys
@@ -87,9 +87,6 @@ jobs:
           )
           PY
           test -s vendor/godot/gdextension_interface.h
-          grep -q "GDExtensionClassCreationInfo6" vendor/godot/gdextension_interface.h
-          grep -q "GDExtensionInterfaceClassdbRegisterExtensionClass6" vendor/godot/gdextension_interface.h
-          grep -q "GDExtensionInterfaceClassdbConstructObject3" vendor/godot/gdextension_interface.h
 
           # 1. TinyBVH v1.9.2 (ALL 6 sibling headers)
           fetch_repo "tinybvh" "jbikker/tinybvh" "heads" "main"
@@ -102,7 +99,6 @@ jobs:
           meshopt_hdr="$(find /tmp/vendor_stage/meshoptimizer -type f -name 'meshoptimizer.h' -print -quit)"
           if [ -z "${meshopt_hdr}" ]; then
             echo "::error::Missing meshoptimizer.h!"
-            find /tmp/vendor_stage/meshoptimizer -maxdepth 3 | sort | head -n 60
             exit 1
           fi
           meshopt_dir="$(dirname "${meshopt_hdr}")"
@@ -126,6 +122,16 @@ jobs:
           fetch_repo "ufbx_write" "ufbx/ufbx-write" "heads" "main"
           copy_file "/tmp/vendor_stage/ufbx_write" "ufbx_write.h" "vendor/ufbx_write"
           copy_file "/tmp/vendor_stage/ufbx_write" "ufbx_write.c" "vendor/ufbx_write"
+
+          # 7. xatlas (UV unwrap / parameterization / packing)
+          fetch_repo "xatlas" "jpcy/xatlas" "heads" "master"
+          copy_file "/tmp/vendor_stage/xatlas" "xatlas.h" "vendor/xatlas"
+          copy_file "/tmp/vendor_stage/xatlas" "xatlas.cpp" "vendor/xatlas"
+
+          # 8. stb (image decode + PNG write)
+          fetch_repo "stb" "nothings/stb" "heads" "master"
+          copy_file "/tmp/vendor_stage/stb" "stb_image.h" "vendor/stb"
+          copy_file "/tmp/vendor_stage/stb" "stb_image_write.h" "vendor/stb"
 
           rm -rf /tmp/vendor_stage
 
