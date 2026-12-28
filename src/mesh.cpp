@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 
 namespace engine {
 
@@ -14,10 +13,11 @@ struct PackedVertex {
 	Vec3 nrm;
 	Vec2 uv;
 	Vec4 color;
+	float mask = 0.0f;
 	SkinInfluence inf;
 };
 
-void pack_trimesh(const TriMesh& tri, std::vector<PackedVertex>& out) {
+void pack_trimesh(const TriMesh& tri, const std::vector<float>& masks, std::vector<PackedVertex>& out) {
 	const size_t n = tri.positions.size();
 	out.resize(n);
 	for (size_t i = 0; i < n; ++i) {
@@ -25,6 +25,7 @@ void pack_trimesh(const TriMesh& tri, std::vector<PackedVertex>& out) {
 		out[i].nrm = (i < tri.normals.size()) ? tri.normals[i] : Vec3(0.0f, 1.0f, 0.0f);
 		out[i].uv = (i < tri.uvs.size()) ? tri.uvs[i] : Vec2(0.0f, 0.0f);
 		out[i].color = (i < tri.colors.size()) ? tri.colors[i] : Vec4(1.0f, 1.0f, 1.0f, 1.0f);
+		out[i].mask = (i < masks.size()) ? masks[i] : 0.0f;
 		out[i].inf = (i < tri.influences.size()) ? tri.influences[i] : SkinInfluence{};
 	}
 }
@@ -35,7 +36,9 @@ void write_back_mesh(Mesh& mesh, const std::vector<PackedVertex>& verts, const s
 	mesh.normals.resize(vc);
 	mesh.uvs.resize(vc);
 	mesh.colors.resize(vc);
+	const bool had_mask = !mesh.masks.empty();
 	const bool had_skin = !mesh.influences.empty();
+	if (had_mask) mesh.masks.resize(vc);
 	if (had_skin) mesh.influences.resize(vc);
 
 	for (size_t i = 0; i < vc; ++i) {
@@ -43,6 +46,7 @@ void write_back_mesh(Mesh& mesh, const std::vector<PackedVertex>& verts, const s
 		mesh.normals[i] = verts[i].nrm;
 		mesh.uvs[i] = verts[i].uv;
 		mesh.colors[i] = verts[i].color;
+		if (had_mask) mesh.masks[i] = verts[i].mask;
 		if (had_skin) mesh.influences[i] = verts[i].inf;
 	}
 
@@ -80,6 +84,7 @@ void Mesh::clear() {
 	normals.clear();
 	uvs.clear();
 	colors.clear();
+	masks.clear();
 	influences.clear();
 	face_indices.clear();
 	face_offsets.clear();
@@ -154,7 +159,7 @@ bool Mesh::optimize() {
 	if (tri.positions.empty() || tri.indices.size() < 3u) return false;
 
 	std::vector<PackedVertex> src_verts;
-	pack_trimesh(tri, src_verts);
+	pack_trimesh(tri, masks, src_verts);
 	std::vector<unsigned int> src_idx(tri.indices.begin(), tri.indices.end());
 
 	std::vector<unsigned int> remap(src_verts.size());
@@ -191,7 +196,7 @@ bool Mesh::simplify(float target_ratio, float target_error) {
 	if (tri.positions.empty() || tri.indices.size() < 3u) return false;
 
 	std::vector<PackedVertex> verts;
-	pack_trimesh(tri, verts);
+	pack_trimesh(tri, masks, verts);
 	std::vector<unsigned int> idx(tri.indices.begin(), tri.indices.end());
 
 	const float ratio = clampf(target_ratio, 0.05f, 1.0f);
@@ -223,7 +228,7 @@ bool Mesh::spatial_sort() {
 	if (tri.positions.empty() || tri.indices.size() < 3u) return false;
 
 	std::vector<PackedVertex> verts;
-	pack_trimesh(tri, verts);
+	pack_trimesh(tri, masks, verts);
 	std::vector<unsigned int> idx(tri.indices.begin(), tri.indices.end());
 	std::vector<unsigned int> sorted(idx.size());
 
@@ -242,6 +247,7 @@ Mesh Mesh::make_plane(float size) {
 	m.positions = {Vec3(-h, 0.0f, -h), Vec3(h, 0.0f, -h), Vec3(h, 0.0f, h), Vec3(-h, 0.0f, h)};
 	m.uvs = {Vec2(0.0f, 0.0f), Vec2(1.0f, 0.0f), Vec2(1.0f, 1.0f), Vec2(0.0f, 1.0f)};
 	m.colors.assign(4, Vec4(1.0f, 1.0f, 1.0f, 1.0f));
+	m.masks.assign(4, 0.0f);
 	m.add_face({0u, 3u, 2u, 1u});
 	m.recompute_normals();
 	return m;
@@ -260,6 +266,7 @@ Mesh Mesh::make_cube(float size) {
 		Vec2(0,0), Vec2(1,0), Vec2(1,1), Vec2(0,1)
 	};
 	m.colors.assign(8, Vec4(1.0f, 1.0f, 1.0f, 1.0f));
+	m.masks.assign(8, 0.0f);
 	m.add_face({0u, 1u, 2u, 3u});
 	m.add_face({5u, 4u, 7u, 6u});
 	m.add_face({4u, 0u, 3u, 7u});
@@ -290,6 +297,7 @@ Mesh Mesh::make_sphere(float radius, uint32_t segments, uint32_t rings) {
 			m.normals.push_back(n);
 			m.uvs.push_back(Vec2(u, v));
 			m.colors.push_back(Vec4(1.0f, 1.0f, 1.0f, 1.0f));
+			m.masks.push_back(0.0f);
 		}
 	}
 	const uint32_t stride = segments + 1u;
