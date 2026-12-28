@@ -40,11 +40,19 @@ ENGINE_API int32_t scene_mesh_face_count(const EngineScene* scene, int32_t mesh_
 ENGINE_API int32_t scene_armature_bone_count(const EngineScene* scene, int32_t armature_index);
 ENGINE_API float scene_clip_duration(const EngineScene* scene, int32_t clip_index);
 
+// Modeling & MeshOptimizer operators
 ENGINE_API int32_t scene_mesh_optimize(EngineScene* scene, int32_t mesh_index);
 ENGINE_API int32_t scene_mesh_simplify(EngineScene* scene, int32_t mesh_index, float target_ratio, float target_error);
 ENGINE_API int32_t scene_mesh_spatial_sort(EngineScene* scene, int32_t mesh_index);
+ENGINE_API int32_t scene_mesh_extrude(EngineScene* scene, int32_t mesh_index, const int32_t* faces, uint32_t face_count, float distance);
+ENGINE_API int32_t scene_mesh_inset(EngineScene* scene, int32_t mesh_index, const int32_t* faces, uint32_t face_count, float thickness, float depth);
+ENGINE_API int32_t scene_mesh_bevel(EngineScene* scene, int32_t mesh_index, const int32_t* faces, uint32_t face_count, float width, uint32_t segments);
+ENGINE_API int32_t scene_mesh_subdivide(EngineScene* scene, int32_t mesh_index, uint32_t levels);
+ENGINE_API int32_t scene_mesh_mirror(EngineScene* scene, int32_t mesh_index, uint32_t axis_mask, float merge_threshold);
+ENGINE_API int32_t scene_mesh_remesh_voxel(EngineScene* scene, int32_t mesh_index, float voxel_size);
+ENGINE_API int32_t scene_mesh_unwrap_uv(EngineScene* scene, int32_t mesh_index);
 
-// Returns 1 on hit, 0 on miss
+// BVH Raycast (returns 1 on hit, 0 on miss)
 ENGINE_API int32_t scene_raycast_mesh(
 	const EngineScene* scene,
 	int32_t mesh_index,
@@ -56,10 +64,8 @@ ENGINE_API int32_t scene_raycast_mesh(
 	uint32_t* out_tri_index
 );
 
-// Auto-bind mesh to armature using bone-segment falloff weights
+// Auto-rig, Animation, IK & LBS/DQS Skinning
 ENGINE_API int32_t scene_auto_rig_mesh(EngineScene* scene, int32_t mesh_index, int32_t armature_index, float falloff);
-
-// Evaluate clip + all IK constraints + deform vertices (mode: 0=LBS, 1=DQS, 2=Blended)
 ENGINE_API int32_t scene_deform_skinned_mesh(
 	const EngineScene* scene,
 	int32_t mesh_index,
@@ -73,7 +79,7 @@ ENGINE_API int32_t scene_deform_skinned_mesh(
 	uint32_t max_vertices
 );
 
-// fmt: 0=Auto, 1=OBJ, 2=glTF, 3=GLB, 4=FBX
+// I/O: fmt 0=Auto, 1=OBJ, 2=glTF, 3=GLB, 4=FBX
 ENGINE_API int32_t scene_import_memory(EngineScene* scene, const uint8_t* data, size_t size, int32_t fmt);
 ENGINE_API int32_t scene_export_memory(const EngineScene* scene, int32_t fmt, uint8_t** out_data, size_t* out_size);
 ENGINE_API int32_t scene_import_file(EngineScene* scene, const char* path, int32_t fmt);
