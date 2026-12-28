@@ -5,10 +5,12 @@
 #include "engine/io.h"
 #include "engine/modeling.h"
 #include "engine/scene.h"
+#include "engine/sculpt.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -77,9 +79,17 @@ struct ParamSpec {
 	GDExtensionVariantType type;
 };
 
+struct MeshEntry {
+	engine::Mesh mesh;
+	std::unique_ptr<engine::Accel> accel;
+	std::vector<uint32_t> tri_to_face;
+	engine::sculpt::HistoryStack history;
+	bool bvh_dirty = true;
+};
+
 struct BridgeInstance {
 	engine::Scene scene;
-	std::unordered_map<int32_t, engine::Mesh> handles;
+	std::unordered_map<int32_t, MeshEntry> handles;
 	int32_t next_handle = 1;
 };
 
@@ -175,9 +185,7 @@ std::vector<engine::Vec3> read_packed_vec3(GDExtensionConstVariantPtr v) {
 	auto dtor = g_api.variant_get_ptr_dtor(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY);
 	g_api.get_type_from_variant(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY)(&pb, const_cast<GDExtensionVariantPtr>(v));
 	out.resize(static_cast<size_t>(n));
-	for (int64_t i = 0; i < n; ++i) {
-		std::memcpy(&out[static_cast<size_t>(i)], g_api.pv3_idx_const(&pb, i), sizeof(engine::Vec3));
-	}
+	for (int64_t i = 0; i < n; ++i) std::memcpy(&out[static_cast<size_t>(i)], g_api.pv3_idx_const(&pb, i), sizeof(engine::Vec3));
 	if (dtor) dtor(&pb);
 	return out;
 }
@@ -191,9 +199,7 @@ std::vector<engine::Vec2> read_packed_vec2(GDExtensionConstVariantPtr v) {
 	auto dtor = g_api.variant_get_ptr_dtor(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY);
 	g_api.get_type_from_variant(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY)(&pb, const_cast<GDExtensionVariantPtr>(v));
 	out.resize(static_cast<size_t>(n));
-	for (int64_t i = 0; i < n; ++i) {
-		std::memcpy(&out[static_cast<size_t>(i)], g_api.pv2_idx_const(&pb, i), sizeof(engine::Vec2));
-	}
+	for (int64_t i = 0; i < n; ++i) std::memcpy(&out[static_cast<size_t>(i)], g_api.pv2_idx_const(&pb, i), sizeof(engine::Vec2));
 	if (dtor) dtor(&pb);
 	return out;
 }
@@ -304,6 +310,13 @@ void write_packed_u32(GDExtensionVariantPtr r_ret, const std::vector<uint32_t>& 
 	for (int64_t i = 0; i < n; ++i) *g_api.pi32_idx(&pb, i) = static_cast<int32_t>(val[static_cast<size_t>(i)]);
 	finish_packed_out(GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY, r_ret, pb);
 }
+void write_packed_i32(GDExtensionVariantPtr r_ret, const std::vector<int32_t>& val) {
+	PackedBuf pb;
+	const int64_t n = static_cast<int64_t>(val.size());
+	if (!prepare_packed_out(GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY, pb, n)) return;
+	for (int64_t i = 0; i < n; ++i) *g_api.pi32_idx(&pb, i) = val[static_cast<size_t>(i)];
+	finish_packed_out(GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY, r_ret, pb);
+}
 void write_packed_f32(GDExtensionVariantPtr r_ret, const std::vector<float>& val) {
 	PackedBuf pb;
 	const int64_t n = static_cast<int64_t>(val.size());
@@ -313,12 +326,9 @@ void write_packed_f32(GDExtensionVariantPtr r_ret, const std::vector<float>& val
 }
 
 void method_trampoline(
-	void* method_userdata,
-	GDExtensionClassInstancePtr instance,
-	const GDExtensionConstVariantPtr* args,
-	GDExtensionInt arg_count,
-	GDExtensionVariantPtr r_ret,
-	GDExtensionCallError* r_error
+	void* method_userdata, GDExtensionClassInstancePtr instance,
+	const GDExtensionConstVariantPtr* args, GDExtensionInt arg_count,
+	GDExtensionVariantPtr r_ret, GDExtensionCallError* r_error
 ) {
 	if (r_error) r_error->error = GDEXTENSION_CALL_OK;
 	auto fn = reinterpret_cast<MethodHandler>(method_userdata);
@@ -388,19 +398,53 @@ engine::SkinMode to_skin(int64_t m) {
 engine::IKMode to_ik(int64_t m) {
 	switch (m) { case 1: return engine::IKMode::Fabrik; case 2: return engine::IKMode::Ccd; case 3: return engine::IKMode::Aim; default: return engine::IKMode::TwoBone; }
 }
+engine::Interpolation to_interp(int64_t i) {
+	switch (i) { case 0: return engine::Interpolation::Step; case 2: return engine::Interpolation::Cubic; default: return engine::Interpolation::Linear; }
+}
+engine::sculpt::BrushMode to_brush(int64_t b) {
+	switch (b) {
+		case 0: return engine::sculpt::BrushMode::Grab;
+		case 2: return engine::sculpt::BrushMode::Clay;
+		case 3: return engine::sculpt::BrushMode::Inflate;
+		case 4: return engine::sculpt::BrushMode::Smooth;
+		case 5: return engine::sculpt::BrushMode::Flatten;
+		case 6: return engine::sculpt::BrushMode::Pinch;
+		case 7: return engine::sculpt::BrushMode::Mask;
+		default: return engine::sculpt::BrushMode::Draw;
+	}
+}
+
 bool valid_mesh(const BridgeInstance* b, int64_t idx) { return b && idx >= 0 && static_cast<size_t>(idx) < b->scene.meshes.size(); }
 bool valid_arm(const BridgeInstance* b, int64_t idx) { return b && idx >= 0 && static_cast<size_t>(idx) < b->scene.armatures.size(); }
-engine::Mesh* get_handle(BridgeInstance* b, int64_t h) {
+bool valid_clip(const BridgeInstance* b, int64_t idx) { return b && idx >= 0 && static_cast<size_t>(idx) < b->scene.clips.size(); }
+MeshEntry* get_entry(BridgeInstance* b, int64_t h) {
 	auto it = b->handles.find(static_cast<int32_t>(h));
 	return (it != b->handles.end()) ? &it->second : nullptr;
 }
 
-// --- Scene / IO / Animation / IK / Skinning Methods ---
+engine::Channel& get_or_add_channel(engine::Clip& clip, const std::string& target, engine::ChannelPath path, engine::Interpolation interp) {
+	for (engine::Channel& ch : clip.channels) {
+		if (ch.target == target && ch.path == path) { ch.interp = interp; return ch; }
+	}
+	engine::Channel ch; ch.target = target; ch.path = path; ch.interp = interp;
+	clip.channels.push_back(std::move(ch));
+	return clip.channels.back();
+}
+
+template <typename Fn>
+bool run_topo_op(MeshEntry* e, Fn&& op) {
+	if (!e) return false;
+	engine::Mesh before = e->mesh;
+	if (!op(e->mesh)) return false;
+	e->history.push_topology(before, e->mesh);
+	e->bvh_dirty = true;
+	return true;
+}
+
+// --- Scene / IO / ShapeKey / Rig / Animation Methods ---
 void m_version(GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r) { write_string(r, engine_version()); }
 void m_clear(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr) {
-	auto* b = static_cast<BridgeInstance*>(inst);
-	b->scene.clear();
-	b->handles.clear();
+	auto* b = static_cast<BridgeInstance*>(inst); b->scene.clear(); b->handles.clear();
 }
 void m_update(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr) {
 	static_cast<BridgeInstance*>(inst)->scene.update_transforms();
@@ -452,7 +496,7 @@ void m_object_count(GDExtensionClassInstancePtr inst, const GDExtensionConstVari
 void m_clip_duration(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	auto* b = static_cast<BridgeInstance*>(inst);
 	const int64_t idx = (a && n >= 1) ? read_int(a[0]) : -1;
-	write_float(r, (idx >= 0 && static_cast<size_t>(idx) < b->scene.clips.size()) ? b->scene.clips[idx].duration : 0.0f);
+	write_float(r, valid_clip(b, idx) ? b->scene.clips[idx].duration : 0.0f);
 }
 void m_get_mesh_positions(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	auto* b = static_cast<BridgeInstance*>(inst);
@@ -501,6 +545,91 @@ void m_raycast_mesh(GDExtensionClassInstancePtr inst, const GDExtensionConstVari
 	}
 	write_packed_f32(r, out);
 }
+
+void m_create_armature(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	engine::Armature arm;
+	const std::string nm = (a && n >= 1) ? read_string(a[0]) : "";
+	arm.name = nm.empty() ? ("Armature_" + std::to_string(b->scene.armatures.size())) : nm;
+	write_int(r, b->scene.add_armature(std::move(arm)));
+}
+void m_add_bone(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	if (!a || n < 6 || !valid_arm(b, read_int(a[0]))) { write_bool(r, false); return; }
+	engine::Armature& arm = b->scene.armatures[read_int(a[0])];
+	const int64_t parent = read_int(a[2]);
+	if (parent >= static_cast<int64_t>(arm.bones.size())) { write_bool(r, false); return; }
+	engine::Bone bone;
+	const std::string nm = read_string(a[1]);
+	bone.name = nm.empty() ? ("Bone_" + std::to_string(arm.bones.size())) : nm;
+	bone.parent = (parent >= 0) ? static_cast<int32_t>(parent) : -1;
+	bone.rest_local.position = read_vec3(a[3]);
+	bone.rest_local.rotation = engine::quat_from_euler_xyz(read_vec3(a[4]) * (engine::k_pi / 180.0f));
+	bone.length = std::max(read_float(a[5]), 1e-4f);
+	arm.bones.push_back(std::move(bone));
+	write_bool(r, true);
+}
+void m_finalize_armature(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	if (!a || n < 1 || !valid_arm(b, read_int(a[0]))) { write_bool(r, false); return; }
+	b->scene.armatures[read_int(a[0])].compute_inverse_bind_matrices();
+	write_bool(r, true);
+}
+void m_create_clip(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	engine::Clip clip;
+	const std::string nm = (a && n >= 1) ? read_string(a[0]) : "";
+	clip.name = nm.empty() ? ("Clip_" + std::to_string(b->scene.clips.size())) : nm;
+	clip.loop = (a && n >= 2) ? read_bool(a[1]) : true;
+	write_int(r, b->scene.add_clip(std::move(clip)));
+}
+void m_add_key_pos(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	if (!a || n < 5 || !valid_clip(b, read_int(a[0]))) { write_bool(r, false); return; }
+	engine::Clip& clip = b->scene.clips[read_int(a[0])];
+	engine::Channel& ch = get_or_add_channel(clip, read_string(a[1]), engine::ChannelPath::Translation, to_interp(read_int(a[4])));
+	ch.vec3_keys.push_back({read_float(a[2]), read_vec3(a[3]), engine::Vec3(), engine::Vec3()});
+	clip.sort_and_update_duration();
+	write_bool(r, true);
+}
+void m_add_key_rot(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	if (!a || n < 5 || !valid_clip(b, read_int(a[0]))) { write_bool(r, false); return; }
+	engine::Clip& clip = b->scene.clips[read_int(a[0])];
+	engine::Channel& ch = get_or_add_channel(clip, read_string(a[1]), engine::ChannelPath::Rotation, to_interp(read_int(a[4])));
+	ch.quat_keys.push_back({read_float(a[2]), engine::quat_from_euler_xyz(read_vec3(a[3]) * (engine::k_pi / 180.0f)), engine::Quat(0,0,0,0), engine::Quat(0,0,0,0)});
+	clip.sort_and_update_duration();
+	write_bool(r, true);
+}
+void m_add_key_scale(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	if (!a || n < 5 || !valid_clip(b, read_int(a[0]))) { write_bool(r, false); return; }
+	engine::Clip& clip = b->scene.clips[read_int(a[0])];
+	engine::Channel& ch = get_or_add_channel(clip, read_string(a[1]), engine::ChannelPath::Scale, to_interp(read_int(a[4])));
+	ch.vec3_keys.push_back({read_float(a[2]), read_vec3(a[3]), engine::Vec3(), engine::Vec3()});
+	clip.sort_and_update_duration();
+	write_bool(r, true);
+}
+void m_shape_key_count(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	write_int(r, (a && n >= 1 && valid_mesh(b, read_int(a[0]))) ? static_cast<int64_t>(b->scene.meshes[read_int(a[0])].shape_keys.size()) : 0);
+}
+void m_set_shape_key_weight(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	if (!a || n < 3 || !valid_mesh(b, read_int(a[0]))) { write_bool(r, false); return; }
+	engine::Mesh& m = b->scene.meshes[read_int(a[0])];
+	const int64_t ki = read_int(a[1]);
+	if (ki < 0 || static_cast<size_t>(ki) >= m.shape_keys.size()) { write_bool(r, false); return; }
+	m.shape_keys[ki].weight = read_float(a[2]);
+	write_bool(r, true);
+}
+void m_eval_shape_key_positions(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	std::vector<engine::Vec3> out;
+	if (a && n >= 1 && valid_mesh(b, read_int(a[0]))) b->scene.apply_shape_keys(b->scene.meshes[read_int(a[0])], out);
+	write_packed_vec3(r, out);
+}
+
 void m_auto_rig_mesh(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	auto* b = static_cast<BridgeInstance*>(inst);
 	if (!a || n < 3 || !valid_mesh(b, read_int(a[0])) || !valid_arm(b, read_int(a[1]))) { write_bool(r, false); return; }
@@ -545,9 +674,7 @@ void m_eval_deform(const BridgeInstance* b, const GDExtensionConstVariantPtr* a,
 	const engine::Armature& arm = b->scene.armatures[read_int(a[1])];
 	const int64_t clip_idx = read_int(a[2]);
 	engine::Pose pose = arm.create_rest_pose();
-	if (clip_idx >= 0 && static_cast<size_t>(clip_idx) < b->scene.clips.size()) {
-		arm.apply_clip(pose, b->scene.clips[clip_idx], read_float(a[3]), 1.0f, false);
-	}
+	if (valid_clip(b, clip_idx)) arm.apply_clip(pose, b->scene.clips[clip_idx], read_float(a[3]), 1.0f, false);
 	arm.evaluate_fk(pose); arm.solve_ik(pose); arm.update_skin_matrices(pose);
 	engine::skin::deform(mesh, pose, to_skin(read_int(a[4])), read_float(a[5]), out_p, out_n);
 }
@@ -564,89 +691,102 @@ void m_bone_world_origins(GDExtensionClassInstancePtr inst, const GDExtensionCon
 		const engine::Armature& arm = b->scene.armatures[read_int(a[0])];
 		const int64_t clip_idx = read_int(a[1]);
 		engine::Pose pose = arm.create_rest_pose();
-		if (clip_idx >= 0 && static_cast<size_t>(clip_idx) < b->scene.clips.size()) {
-			arm.apply_clip(pose, b->scene.clips[clip_idx], read_float(a[2]), 1.0f, false);
-		}
+		if (valid_clip(b, clip_idx)) arm.apply_clip(pose, b->scene.clips[clip_idx], read_float(a[2]), 1.0f, false);
 		arm.evaluate_fk(pose); arm.solve_ik(pose);
 		for (const engine::Mat4& wm : pose.world) out.push_back(engine::mat4_get_translation(wm));
 	}
 	write_packed_vec3(r, out);
 }
 
-// --- NativeService Handle-based Modeling & Sculpt Methods ---
+// --- Handle Modeling / Sculpt / Remesh / Unwrap UV / Undo-Redo ---
 void m_create_mesh(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	if (!a || n < 4) { write_int(r, 0); return; }
 	auto* b = static_cast<BridgeInstance*>(inst);
-	engine::Mesh m = engine::modeling::from_indexed_polygons(
+	MeshEntry entry;
+	entry.mesh = engine::modeling::from_indexed_polygons(
 		read_packed_vec3(a[0]), read_packed_vec2(a[1]), read_packed_u32(a[2]), read_packed_u32(a[3])
 	);
-	if (!m.is_valid()) { write_int(r, 0); return; }
+	if (!entry.mesh.is_valid()) { write_int(r, 0); return; }
 	const int32_t handle = b->next_handle++;
-	b->handles.emplace(handle, std::move(m));
+	b->handles.emplace(handle, std::move(entry));
 	write_int(r, handle);
 }
 void m_destroy_mesh(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr) {
 	if (a && n >= 1) static_cast<BridgeInstance*>(inst)->handles.erase(static_cast<int32_t>(read_int(a[0])));
 }
+void m_open_scene_mesh(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	if (!a || n < 1 || !valid_mesh(b, read_int(a[0]))) { write_int(r, 0); return; }
+	MeshEntry entry; entry.mesh = b->scene.meshes[read_int(a[0])];
+	const int32_t handle = b->next_handle++;
+	b->handles.emplace(handle, std::move(entry));
+	write_int(r, handle);
+}
+void m_commit_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	auto* b = static_cast<BridgeInstance*>(inst);
+	if (!a || n < 2) { write_int(r, -1); return; }
+	MeshEntry* e = get_entry(b, read_int(a[0]));
+	if (!e || !e->mesh.is_valid()) { write_int(r, -1); return; }
+	const int64_t target = read_int(a[1]);
+	if (valid_mesh(b, target)) { b->scene.meshes[target] = e->mesh; write_int(r, target); return; }
+	engine::Object o;
+	o.name = e->mesh.name.empty() ? ("Model_" + std::to_string(b->scene.meshes.size())) : e->mesh.name;
+	o.mesh_index = b->scene.add_mesh(e->mesh);
+	b->scene.add_object(std::move(o));
+	write_int(r, o.mesh_index);
+}
 void m_build_solid_vertices(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	std::vector<engine::Vec3> out;
-	if (a && n >= 3) {
-		if (engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]))) {
-			out = engine::modeling::build_solid_buffers(*m, read_bool(a[1]), read_float(a[2])).positions;
-		}
-	}
+	if (a && n >= 3) if (MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]))) out = engine::modeling::build_solid_buffers(e->mesh, read_bool(a[1]), read_float(a[2])).positions;
 	write_packed_vec3(r, out);
 }
 void m_build_solid_normals(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	std::vector<engine::Vec3> out;
-	if (a && n >= 3) {
-		if (engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]))) {
-			out = engine::modeling::build_solid_buffers(*m, read_bool(a[1]), read_float(a[2])).normals;
-		}
-	}
+	if (a && n >= 3) if (MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]))) out = engine::modeling::build_solid_buffers(e->mesh, read_bool(a[1]), read_float(a[2])).normals;
 	write_packed_vec3(r, out);
 }
 void m_build_solid_uvs(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	std::vector<engine::Vec2> out;
-	if (a && n >= 3) {
-		if (engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]))) {
-			out = engine::modeling::build_solid_buffers(*m, read_bool(a[1]), read_float(a[2])).uvs;
-		}
-	}
+	if (a && n >= 3) if (MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]))) out = engine::modeling::build_solid_buffers(e->mesh, read_bool(a[1]), read_float(a[2])).uvs;
 	write_packed_vec2(r, out);
 }
 void m_build_solid_indices(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	std::vector<uint32_t> out;
-	if (a && n >= 3) {
-		if (engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]))) {
-			out = engine::modeling::build_solid_buffers(*m, read_bool(a[1]), read_float(a[2])).indices;
-		}
-	}
+	if (a && n >= 3) if (MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]))) out = engine::modeling::build_solid_buffers(e->mesh, read_bool(a[1]), read_float(a[2])).indices;
 	write_packed_u32(r, out);
 }
 void m_build_wire_segments(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	std::vector<engine::Vec3> out;
-	if (a && n >= 1) {
-		if (engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]))) out = engine::modeling::build_wire_segments(*m);
-	}
+	if (a && n >= 1) if (MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]))) out = engine::modeling::build_wire_segments(e->mesh);
 	write_packed_vec3(r, out);
 }
 void m_build_outline_normals(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	std::vector<engine::Vec3> out;
-	if (a && n >= 1) {
-		if (engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]))) out = engine::modeling::build_outline_normals(*m);
-	}
+	if (a && n >= 1) if (MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]))) out = engine::modeling::build_outline_normals(e->mesh);
 	write_packed_vec3(r, out);
+}
+void m_get_handle_masks(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	std::vector<float> out;
+	if (a && n >= 1) if (MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]))) out = e->mesh.masks;
+	write_packed_f32(r, out);
+}
+void m_clear_handle_masks(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr) {
+	if (a && n >= 1) if (MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]))) engine::sculpt::clear_masks(e->mesh);
 }
 void m_raycast_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	std::vector<float> out;
 	if (a && n >= 3) {
-		if (engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]))) {
-			const engine::RaycastMesh rm = engine::modeling::build_raycast_mesh(*m);
-			engine::Accel accel; accel.build(rm.tri);
-			const engine::RayHit hit = accel.raycast(read_vec3(a[1]), read_vec3(a[2]));
-			if (hit.hit && hit.tri_index < rm.tri_to_face.size()) {
-				out = {hit.distance, hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, static_cast<float>(rm.tri_to_face[hit.tri_index])};
+		if (MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]))) {
+			if (e->bvh_dirty || !e->accel) {
+				const engine::RaycastMesh rm = engine::modeling::build_raycast_mesh(e->mesh);
+				if (!e->accel) e->accel = std::make_unique<engine::Accel>();
+				e->accel->build(rm.tri);
+				e->tri_to_face = rm.tri_to_face;
+				e->bvh_dirty = false;
+			}
+			const engine::RayHit hit = e->accel->raycast(read_vec3(a[1]), read_vec3(a[2]));
+			if (hit.hit && hit.tri_index < e->tri_to_face.size()) {
+				out = {hit.distance, hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, static_cast<float>(e->tri_to_face[hit.tri_index])};
 			}
 		}
 	}
@@ -654,78 +794,228 @@ void m_raycast_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVa
 }
 void m_extrude_faces(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	if (!a || n < 3) { write_bool(r, false); return; }
-	engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]));
-	write_bool(r, m && engine::modeling::extrude_faces(*m, read_packed_i32(a[1]), read_float(a[2])));
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const auto faces = read_packed_i32(a[1]); const float d = read_float(a[2]);
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return engine::modeling::extrude_faces(m, faces, d); }));
+}
+void m_inset_faces(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	if (!a || n < 4) { write_bool(r, false); return; }
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const auto faces = read_packed_i32(a[1]); const float t = read_float(a[2]), d = read_float(a[3]);
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return engine::modeling::inset_faces(m, faces, t, d); }));
+}
+void m_bevel_faces(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	if (!a || n < 4) { write_bool(r, false); return; }
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const auto faces = read_packed_i32(a[1]); const float w = read_float(a[2]); const uint32_t seg = static_cast<uint32_t>(std::max<int64_t>(1, read_int(a[3])));
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return engine::modeling::bevel_faces(m, faces, w, seg); }));
+}
+void m_loop_cut(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	if (!a || n < 4) { write_bool(r, false); return; }
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const uint32_t v0 = static_cast<uint32_t>(std::max<int64_t>(0, read_int(a[1])));
+	const uint32_t v1 = static_cast<uint32_t>(std::max<int64_t>(0, read_int(a[2])));
+	const uint32_t cuts = static_cast<uint32_t>(std::max<int64_t>(1, read_int(a[3])));
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return engine::modeling::loop_cut(m, v0, v1, cuts); }));
+}
+void m_bridge_loops(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	if (!a || n < 4) { write_bool(r, false); return; }
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const auto la = read_packed_u32(a[1]); const auto lb = read_packed_u32(a[2]); const int32_t tw = static_cast<int32_t>(read_int(a[3]));
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return engine::modeling::bridge_edge_loops(m, la, lb, tw); }));
 }
 void m_subdivide_cc(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	if (!a || n < 2) { write_bool(r, false); return; }
-	engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]));
-	const int64_t lv = std::max<int64_t>(0, read_int(a[1]));
-	write_bool(r, m && engine::modeling::subdivide_catmull_clark(*m, static_cast<uint32_t>(lv)));
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const uint32_t lv = static_cast<uint32_t>(std::max<int64_t>(0, read_int(a[1])));
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return engine::modeling::subdivide_catmull_clark(m, lv); }));
 }
 void m_weld_vertices(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	if (!a || n < 2) { write_int(r, 0); return; }
-	engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]));
-	write_int(r, m ? static_cast<int64_t>(engine::modeling::weld_vertices(*m, read_float(a[1]))) : 0);
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	if (!e) { write_int(r, 0); return; }
+	engine::Mesh before = e->mesh;
+	const uint32_t merged = engine::modeling::weld_vertices(e->mesh, read_float(a[1]));
+	if (merged > 0u) { e->history.push_topology(before, e->mesh); e->bvh_dirty = true; }
+	write_int(r, static_cast<int64_t>(merged));
+}
+void m_mirror_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	if (!a || n < 3) { write_bool(r, false); return; }
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const uint32_t mask = static_cast<uint32_t>(std::max<int64_t>(0, read_int(a[1]))); const float thr = read_float(a[2]);
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return engine::modeling::mirror_mesh(m, mask, thr); }));
+}
+void m_smooth_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	if (!a || n < 3) { write_bool(r, false); return; }
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const float fac = read_float(a[1]); const uint32_t it = static_cast<uint32_t>(std::max<int64_t>(1, read_int(a[2])));
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return engine::modeling::smooth_laplacian(m, fac, it); }));
+}
+void m_recalc_normals(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	MeshEntry* e = (a && n >= 1) ? get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0])) : nullptr;
+	write_bool(r, run_topo_op(e, [](engine::Mesh& m) { return engine::modeling::recalculate_normals_outside(m); }));
+}
+void m_flip_normals(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	MeshEntry* e = (a && n >= 1) ? get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0])) : nullptr;
+	write_bool(r, run_topo_op(e, [](engine::Mesh& m) { return engine::modeling::flip_normals(m); }));
+}
+void m_remesh_voxel(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	if (!a || n < 2) { write_bool(r, false); return; }
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const float vs = read_float(a[1]);
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return engine::modeling::remesh_voxel(m, vs); }));
+}
+void m_unwrap_uv(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	MeshEntry* e = (a && n >= 1) ? get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0])) : nullptr;
+	write_bool(r, run_topo_op(e, [](engine::Mesh& m) { return engine::modeling::unwrap_uv(m); }));
+}
+void m_optimize_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	MeshEntry* e = (a && n >= 1) ? get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0])) : nullptr;
+	write_bool(r, run_topo_op(e, [](engine::Mesh& m) { return m.optimize(); }));
+}
+void m_simplify_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	if (!a || n < 3) { write_bool(r, false); return; }
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	const float ratio = read_float(a[1]), err = read_float(a[2]);
+	write_bool(r, run_topo_op(e, [&](engine::Mesh& m) { return m.simplify(ratio, err); }));
 }
 void m_apply_sculpt(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
 	if (!a || n < 7) { write_bool(r, false); return; }
-	engine::Mesh* m = get_handle(static_cast<BridgeInstance*>(inst), read_int(a[0]));
-	write_bool(r, m && engine::modeling::apply_sculpt_brush(*m, static_cast<int32_t>(read_int(a[1])), read_vec3(a[2]), read_vec3(a[3]), read_vec3(a[4]), read_float(a[5]), read_float(a[6])));
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	if (!e) { write_bool(r, false); return; }
+	engine::sculpt::BrushParams bp;
+	bp.mode = to_brush(read_int(a[1]));
+	bp.radius = read_float(a[5]); bp.strength = read_float(a[6]);
+	const bool ok = engine::sculpt::apply_brush(e->mesh, &e->history, bp, read_vec3(a[2]), read_vec3(a[3]), read_vec3(a[4]));
+	if (ok) e->bvh_dirty = true;
+	write_bool(r, ok);
+}
+void m_sculpt_stroke(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	if (!a || n < 11) { write_bool(r, false); return; }
+	MeshEntry* e = get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0]));
+	if (!e) { write_bool(r, false); return; }
+	engine::sculpt::BrushParams bp;
+	bp.mode = to_brush(read_int(a[1]));
+	bp.radius = read_float(a[5]); bp.strength = read_float(a[6]);
+	bp.sym_x = read_bool(a[7]); bp.sym_y = read_bool(a[8]); bp.sym_z = read_bool(a[9]); bp.invert = read_bool(a[10]);
+	const bool ok = engine::sculpt::apply_brush(e->mesh, &e->history, bp, read_vec3(a[2]), read_vec3(a[3]), read_vec3(a[4]));
+	if (ok) e->bvh_dirty = true;
+	write_bool(r, ok);
+}
+void m_undo_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	MeshEntry* e = (a && n >= 1) ? get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0])) : nullptr;
+	const bool ok = e && e->history.undo(e->mesh);
+	if (ok) e->bvh_dirty = true;
+	write_bool(r, ok);
+}
+void m_redo_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	MeshEntry* e = (a && n >= 1) ? get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0])) : nullptr;
+	const bool ok = e && e->history.redo(e->mesh);
+	if (ok) e->bvh_dirty = true;
+	write_bool(r, ok);
+}
+void m_can_undo_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	MeshEntry* e = (a && n >= 1) ? get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0])) : nullptr;
+	write_bool(r, e && e->history.can_undo());
+}
+void m_can_redo_handle(GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	MeshEntry* e = (a && n >= 1) ? get_entry(static_cast<BridgeInstance*>(inst), read_int(a[0])) : nullptr;
+	write_bool(r, e && e->history.can_redo());
+}
+
+// --- Image Decode / Encode (stb_image) ---
+void m_get_image_info(GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	std::vector<int32_t> out;
+	if (a && n >= 1) {
+		const auto bytes = read_packed_bytes(a[0]);
+		engine::ImageData img;
+		if (engine::decode_image(bytes.data(), bytes.size(), img).ok) {
+			out = {static_cast<int32_t>(img.width), static_cast<int32_t>(img.height)};
+		}
+	}
+	write_packed_i32(r, out);
+}
+void m_decode_image_rgba(GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	std::vector<uint8_t> out;
+	if (a && n >= 1) {
+		const auto bytes = read_packed_bytes(a[0]);
+		engine::ImageData img;
+		if (engine::decode_image(bytes.data(), bytes.size(), img).ok) out = std::move(img.rgba);
+	}
+	write_packed_bytes(r, out);
+}
+void m_encode_png_rgba(GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* a, GDExtensionInt n, GDExtensionVariantPtr r) {
+	std::vector<uint8_t> out;
+	if (a && n >= 3) {
+		engine::ImageData img;
+		img.width = static_cast<uint32_t>(std::max<int64_t>(0, read_int(a[0])));
+		img.height = static_cast<uint32_t>(std::max<int64_t>(0, read_int(a[1])));
+		img.rgba = read_packed_bytes(a[2]);
+		engine::encode_png(img, out);
+	}
+	write_packed_bytes(r, out);
 }
 
 GDExtensionObjectPtr create_bridge(void*, GDExtensionBool) {
 	StringNameBuf par_sn, cls_sn;
-	make_sn(par_sn, k_parent_name);
-	make_sn(cls_sn, k_class_name);
+	make_sn(par_sn, k_parent_name); make_sn(cls_sn, k_class_name);
 	GDExtensionObjectPtr obj = g_api.construct_object3(&par_sn);
 	if (obj) {
 		auto* inst = new BridgeInstance();
 		g_api.object_set_instance(obj, &cls_sn, inst);
 		g_api.object_set_instance_binding(obj, g_api.library, inst, &k_empty_binding_callbacks);
 	}
-	free_sn(par_sn);
-	free_sn(cls_sn);
+	free_sn(par_sn); free_sn(cls_sn);
 	return obj;
 }
 
-void free_bridge(void*, GDExtensionClassInstancePtr instance) {
-	delete static_cast<BridgeInstance*>(instance);
-}
+void free_bridge(void*, GDExtensionClassInstancePtr instance) { delete static_cast<BridgeInstance*>(instance); }
 
 void register_engine_class() {
 	StringNameBuf cls_sn, par_sn;
-	make_sn(cls_sn, k_class_name);
-	make_sn(par_sn, k_parent_name);
+	make_sn(cls_sn, k_class_name); make_sn(par_sn, k_parent_name);
 	GDExtensionClassCreationInfo6 info{};
 	info.is_exposed = 1u;
 	info.create_instance_func = create_bridge;
 	info.free_instance_func = free_bridge;
 	g_api.register_class6(g_api.library, &cls_sn, &par_sn, &info);
-	free_sn(cls_sn);
-	free_sn(par_sn);
+	free_sn(cls_sn); free_sn(par_sn);
 
+	const ParamSpec p_str[] = {{"name", GDEXTENSION_VARIANT_TYPE_STRING}};
+	const ParamSpec p_bytes[] = {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}};
 	const ParamSpec p_name_size[] = {{"name", GDEXTENSION_VARIANT_TYPE_STRING}, {"size", GDEXTENSION_VARIANT_TYPE_FLOAT}};
 	const ParamSpec p_sphere[] = {{"name", GDEXTENSION_VARIANT_TYPE_STRING}, {"radius", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"segments", GDEXTENSION_VARIANT_TYPE_INT}, {"rings", GDEXTENSION_VARIANT_TYPE_INT}};
 	const ParamSpec p_file[] = {{"path", GDEXTENSION_VARIANT_TYPE_STRING}, {"format", GDEXTENSION_VARIANT_TYPE_INT}};
 	const ParamSpec p_imp_b[] = {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"format", GDEXTENSION_VARIANT_TYPE_INT}};
 	const ParamSpec p_fmt[] = {{"format", GDEXTENSION_VARIANT_TYPE_INT}};
 	const ParamSpec p_idx[] = {{"index", GDEXTENSION_VARIANT_TYPE_INT}};
-	const ParamSpec p_simp[] = {{"mesh_index", GDEXTENSION_VARIANT_TYPE_INT}, {"ratio", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"error", GDEXTENSION_VARIANT_TYPE_FLOAT}};
+	const ParamSpec p_simp[] = {{"index", GDEXTENSION_VARIANT_TYPE_INT}, {"ratio", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"error", GDEXTENSION_VARIANT_TYPE_FLOAT}};
 	const ParamSpec p_ray[] = {{"index_or_handle", GDEXTENSION_VARIANT_TYPE_INT}, {"origin", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"dir", GDEXTENSION_VARIANT_TYPE_VECTOR3}};
 	const ParamSpec p_rig[] = {{"mesh_index", GDEXTENSION_VARIANT_TYPE_INT}, {"armature_index", GDEXTENSION_VARIANT_TYPE_INT}, {"falloff", GDEXTENSION_VARIANT_TYPE_FLOAT}};
 	const ParamSpec p_ik[] = {{"armature_index", GDEXTENSION_VARIANT_TYPE_INT}, {"mode", GDEXTENSION_VARIANT_TYPE_INT}, {"chain", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY}, {"target", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"pole", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"has_pole", GDEXTENSION_VARIANT_TYPE_BOOL}, {"iterations", GDEXTENSION_VARIANT_TYPE_INT}, {"weight", GDEXTENSION_VARIANT_TYPE_FLOAT}};
 	const ParamSpec p_deform[] = {{"mesh_index", GDEXTENSION_VARIANT_TYPE_INT}, {"armature_index", GDEXTENSION_VARIANT_TYPE_INT}, {"clip_index", GDEXTENSION_VARIANT_TYPE_INT}, {"time", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"skin_mode", GDEXTENSION_VARIANT_TYPE_INT}, {"dq_blend", GDEXTENSION_VARIANT_TYPE_FLOAT}};
 	const ParamSpec p_bones_pose[] = {{"armature_index", GDEXTENSION_VARIANT_TYPE_INT}, {"clip_index", GDEXTENSION_VARIANT_TYPE_INT}, {"time", GDEXTENSION_VARIANT_TYPE_FLOAT}};
-
+	const ParamSpec p_add_bone[] = {{"armature_index", GDEXTENSION_VARIANT_TYPE_INT}, {"name", GDEXTENSION_VARIANT_TYPE_STRING}, {"parent_bone", GDEXTENSION_VARIANT_TYPE_INT}, {"pos", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"euler_deg", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"length", GDEXTENSION_VARIANT_TYPE_FLOAT}};
+	const ParamSpec p_create_clip[] = {{"name", GDEXTENSION_VARIANT_TYPE_STRING}, {"loop", GDEXTENSION_VARIANT_TYPE_BOOL}};
+	const ParamSpec p_key_v3[] = {{"clip_index", GDEXTENSION_VARIANT_TYPE_INT}, {"bone_name", GDEXTENSION_VARIANT_TYPE_STRING}, {"time", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"value", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"interp", GDEXTENSION_VARIANT_TYPE_INT}};
+	const ParamSpec p_sk_w[] = {{"mesh_index", GDEXTENSION_VARIANT_TYPE_INT}, {"key_index", GDEXTENSION_VARIANT_TYPE_INT}, {"weight", GDEXTENSION_VARIANT_TYPE_FLOAT}};
 	const ParamSpec p_create_m[] = {{"positions", GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY}, {"uvs", GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY}, {"quad_indices", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY}, {"tri_indices", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY}};
+	const ParamSpec p_commit[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"mesh_index", GDEXTENSION_VARIANT_TYPE_INT}};
 	const ParamSpec p_solid[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"smooth", GDEXTENSION_VARIANT_TYPE_BOOL}, {"crease_deg", GDEXTENSION_VARIANT_TYPE_FLOAT}};
 	const ParamSpec p_extrude[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"face_indices", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY}, {"distance", GDEXTENSION_VARIANT_TYPE_FLOAT}};
+	const ParamSpec p_inset[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"face_indices", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY}, {"thickness", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"depth", GDEXTENSION_VARIANT_TYPE_FLOAT}};
+	const ParamSpec p_bevel[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"face_indices", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY}, {"width", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"segments", GDEXTENSION_VARIANT_TYPE_INT}};
+	const ParamSpec p_loop[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"edge_v0", GDEXTENSION_VARIANT_TYPE_INT}, {"edge_v1", GDEXTENSION_VARIANT_TYPE_INT}, {"cuts", GDEXTENSION_VARIANT_TYPE_INT}};
+	const ParamSpec p_bridge[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"loop_a", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY}, {"loop_b", GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY}, {"twist", GDEXTENSION_VARIANT_TYPE_INT}};
 	const ParamSpec p_subdiv[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"levels", GDEXTENSION_VARIANT_TYPE_INT}};
 	const ParamSpec p_weld[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"threshold", GDEXTENSION_VARIANT_TYPE_FLOAT}};
+	const ParamSpec p_mirror[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"axis_mask", GDEXTENSION_VARIANT_TYPE_INT}, {"merge_threshold", GDEXTENSION_VARIANT_TYPE_FLOAT}};
+	const ParamSpec p_smooth_h[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"factor", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"iterations", GDEXTENSION_VARIANT_TYPE_INT}};
+	const ParamSpec p_remesh[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"voxel_size", GDEXTENSION_VARIANT_TYPE_FLOAT}};
 	const ParamSpec p_sculpt[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"brush_mode", GDEXTENSION_VARIANT_TYPE_INT}, {"local_hit", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"local_normal", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"local_delta", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"radius", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"strength", GDEXTENSION_VARIANT_TYPE_FLOAT}};
+	const ParamSpec p_sculpt_sym[] = {{"handle", GDEXTENSION_VARIANT_TYPE_INT}, {"brush_mode", GDEXTENSION_VARIANT_TYPE_INT}, {"local_hit", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"local_normal", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"local_delta", GDEXTENSION_VARIANT_TYPE_VECTOR3}, {"radius", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"strength", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"sym_x", GDEXTENSION_VARIANT_TYPE_BOOL}, {"sym_y", GDEXTENSION_VARIANT_TYPE_BOOL}, {"sym_z", GDEXTENSION_VARIANT_TYPE_BOOL}, {"invert", GDEXTENSION_VARIANT_TYPE_BOOL}};
+	const ParamSpec p_png[] = {{"width", GDEXTENSION_VARIANT_TYPE_INT}, {"height", GDEXTENSION_VARIANT_TYPE_INT}, {"rgba", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}};
 
-	// Core Engine methods
 	bind_method("version", m_version, GDEXTENSION_VARIANT_TYPE_STRING, nullptr, 0);
 	bind_method("clear", m_clear, GDEXTENSION_VARIANT_TYPE_NIL, nullptr, 0);
 	bind_method("update", m_update, GDEXTENSION_VARIANT_TYPE_NIL, nullptr, 0);
@@ -749,6 +1039,18 @@ void register_engine_class() {
 	bind_method("simplify_mesh", m_simplify_mesh, GDEXTENSION_VARIANT_TYPE_BOOL, p_simp, 3);
 	bind_method("spatial_sort_mesh", m_spatial_sort_mesh, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
 	bind_method("raycast_mesh", m_raycast_mesh, GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT32_ARRAY, p_ray, 3);
+
+	bind_method("create_armature", m_create_armature, GDEXTENSION_VARIANT_TYPE_INT, p_str, 1);
+	bind_method("add_bone", m_add_bone, GDEXTENSION_VARIANT_TYPE_BOOL, p_add_bone, 6);
+	bind_method("finalize_armature", m_finalize_armature, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
+	bind_method("create_clip", m_create_clip, GDEXTENSION_VARIANT_TYPE_INT, p_create_clip, 2);
+	bind_method("add_key_pos", m_add_key_pos, GDEXTENSION_VARIANT_TYPE_BOOL, p_key_v3, 5);
+	bind_method("add_key_rot", m_add_key_rot, GDEXTENSION_VARIANT_TYPE_BOOL, p_key_v3, 5);
+	bind_method("add_key_scale", m_add_key_scale, GDEXTENSION_VARIANT_TYPE_BOOL, p_key_v3, 5);
+	bind_method("get_shape_key_count", m_shape_key_count, GDEXTENSION_VARIANT_TYPE_INT, p_idx, 1);
+	bind_method("set_shape_key_weight", m_set_shape_key_weight, GDEXTENSION_VARIANT_TYPE_BOOL, p_sk_w, 3);
+	bind_method("eval_shape_key_positions", m_eval_shape_key_positions, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, p_idx, 1);
+
 	bind_method("auto_rig_mesh", m_auto_rig_mesh, GDEXTENSION_VARIANT_TYPE_BOOL, p_rig, 3);
 	bind_method("get_bone_count", m_bone_count, GDEXTENSION_VARIANT_TYPE_INT, p_idx, 1);
 	bind_method("get_bone_names_csv", m_bone_names_csv, GDEXTENSION_VARIANT_TYPE_STRING, p_idx, 1);
@@ -758,20 +1060,46 @@ void register_engine_class() {
 	bind_method("deform_normals", m_deform_normals, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, p_deform, 6);
 	bind_method("get_bone_world_origins", m_bone_world_origins, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, p_bones_pose, 3);
 
-	// NativeService Modeling & Sculpt handle methods
 	bind_method("create_mesh", m_create_mesh, GDEXTENSION_VARIANT_TYPE_INT, p_create_m, 4);
 	bind_method("destroy_mesh", m_destroy_mesh, GDEXTENSION_VARIANT_TYPE_NIL, p_idx, 1);
+	bind_method("open_scene_mesh", m_open_scene_mesh, GDEXTENSION_VARIANT_TYPE_INT, p_idx, 1);
+	bind_method("commit_handle", m_commit_handle, GDEXTENSION_VARIANT_TYPE_INT, p_commit, 2);
 	bind_method("build_solid_vertices", m_build_solid_vertices, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, p_solid, 3);
 	bind_method("build_solid_normals", m_build_solid_normals, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, p_solid, 3);
 	bind_method("build_solid_uvs", m_build_solid_uvs, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, p_solid, 3);
 	bind_method("build_solid_indices", m_build_solid_indices, GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY, p_solid, 3);
 	bind_method("build_wire_segments", m_build_wire_segments, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, p_idx, 1);
 	bind_method("build_outline_normals", m_build_outline_normals, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY, p_idx, 1);
+	bind_method("get_handle_masks", m_get_handle_masks, GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT32_ARRAY, p_idx, 1);
+	bind_method("clear_handle_masks", m_clear_handle_masks, GDEXTENSION_VARIANT_TYPE_NIL, p_idx, 1);
 	bind_method("raycast_handle", m_raycast_handle, GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT32_ARRAY, p_ray, 3);
+
 	bind_method("extrude_faces", m_extrude_faces, GDEXTENSION_VARIANT_TYPE_BOOL, p_extrude, 3);
+	bind_method("inset_faces", m_inset_faces, GDEXTENSION_VARIANT_TYPE_BOOL, p_inset, 4);
+	bind_method("bevel_faces", m_bevel_faces, GDEXTENSION_VARIANT_TYPE_BOOL, p_bevel, 4);
+	bind_method("loop_cut", m_loop_cut, GDEXTENSION_VARIANT_TYPE_BOOL, p_loop, 4);
+	bind_method("bridge_edge_loops", m_bridge_loops, GDEXTENSION_VARIANT_TYPE_BOOL, p_bridge, 4);
 	bind_method("subdivide_catmull_clark", m_subdivide_cc, GDEXTENSION_VARIANT_TYPE_BOOL, p_subdiv, 2);
 	bind_method("weld_vertices", m_weld_vertices, GDEXTENSION_VARIANT_TYPE_INT, p_weld, 2);
+	bind_method("mirror_handle", m_mirror_handle, GDEXTENSION_VARIANT_TYPE_BOOL, p_mirror, 3);
+	bind_method("smooth_handle", m_smooth_handle, GDEXTENSION_VARIANT_TYPE_BOOL, p_smooth_h, 3);
+	bind_method("recalculate_normals", m_recalc_normals, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
+	bind_method("flip_normals", m_flip_normals, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
+	bind_method("remesh_voxel", m_remesh_voxel, GDEXTENSION_VARIANT_TYPE_BOOL, p_remesh, 2);
+	bind_method("unwrap_uv", m_unwrap_uv, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
+	bind_method("optimize_handle", m_optimize_handle, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
+	bind_method("simplify_handle", m_simplify_handle, GDEXTENSION_VARIANT_TYPE_BOOL, p_simp, 3);
+
 	bind_method("apply_sculpt_brush", m_apply_sculpt, GDEXTENSION_VARIANT_TYPE_BOOL, p_sculpt, 7);
+	bind_method("sculpt_stroke", m_sculpt_stroke, GDEXTENSION_VARIANT_TYPE_BOOL, p_sculpt_sym, 11);
+	bind_method("undo_handle", m_undo_handle, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
+	bind_method("redo_handle", m_redo_handle, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
+	bind_method("can_undo_handle", m_can_undo_handle, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
+	bind_method("can_redo_handle", m_can_redo_handle, GDEXTENSION_VARIANT_TYPE_BOOL, p_idx, 1);
+
+	bind_method("get_image_info", m_get_image_info, GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY, p_bytes, 1);
+	bind_method("decode_image_rgba", m_decode_image_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, p_bytes, 1);
+	bind_method("encode_png_rgba", m_encode_png_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, p_png, 3);
 }
 
 void initialize_level(void*, GDExtensionInitializationLevel level) {
@@ -780,8 +1108,7 @@ void initialize_level(void*, GDExtensionInitializationLevel level) {
 
 void deinitialize_level(void*, GDExtensionInitializationLevel level) {
 	if (level == GDEXTENSION_INITIALIZATION_SCENE && g_api.unregister_class) {
-		StringNameBuf cls_sn;
-		make_sn(cls_sn, k_class_name);
+		StringNameBuf cls_sn; make_sn(cls_sn, k_class_name);
 		g_api.unregister_class(g_api.library, &cls_sn);
 		free_sn(cls_sn);
 	}
