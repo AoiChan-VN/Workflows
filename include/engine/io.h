@@ -21,6 +21,13 @@ struct IOResult {
 	std::string error;
 };
 
+struct ImageData {
+	uint32_t width = 0u;
+	uint32_t height = 0u;
+	uint32_t channels = 4u;
+	std::vector<uint8_t> rgba;
+};
+
 IOResult import_obj(const std::string& text, Scene& out);
 IOResult export_obj(const Scene& scene, std::string& out_text);
 
@@ -35,5 +42,8 @@ IOResult export_memory(const Scene& scene, Format fmt, std::vector<uint8_t>& out
 
 IOResult import_file(const std::string& path, Scene& out, Format fmt = Format::Auto);
 IOResult export_file(const std::string& path, const Scene& scene, Format fmt = Format::Auto);
+
+IOResult decode_image(const uint8_t* data, size_t size, ImageData& out_img);
+IOResult encode_png(const ImageData& img, std::vector<uint8_t>& out_bytes);
 
 } // namespace engine
